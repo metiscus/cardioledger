@@ -1,0 +1,46 @@
+package org.cardioledger;
+
+import android.content.*;
+import android.database.Cursor;
+import android.database.sqlite.*;
+import java.util.*;
+
+final class Store extends SQLiteOpenHelper {
+    static final class Entry {
+        long id, time; String kind, note, source; double a; Double b;
+        Entry(Cursor c) { id=c.getLong(0); time=c.getLong(1); kind=c.getString(2); a=c.getDouble(3); b=c.isNull(4)?null:c.getDouble(4); note=c.getString(5); source=c.getString(6); }
+    }
+    static final class Med {
+        long id; String name,dose,time; boolean active;
+        Med(Cursor c) { id=c.getLong(0); name=c.getString(1); dose=c.getString(2); time=c.getString(3); active=c.getInt(4)==1; }
+    }
+    static final class Dose {
+        long id,medId,recorded; String day,name,dose,scheduled,status;
+        Dose(Cursor c) { id=c.getLong(0); medId=c.getLong(1); day=c.getString(2); name=c.getString(3); dose=c.getString(4); scheduled=c.getString(5); status=c.getString(6); recorded=c.getLong(7); }
+    }
+    Store(Context c) { super(c,"ledger.db",null,1); }
+    @Override public void onCreate(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE entries(id INTEGER PRIMARY KEY, time INTEGER NOT NULL, kind TEXT NOT NULL, a REAL NOT NULL, b REAL, note TEXT NOT NULL, source TEXT NOT NULL)");
+        db.execSQL("CREATE INDEX entries_time ON entries(time)");
+        db.execSQL("CREATE INDEX entries_kind_time ON entries(kind,time)");
+        db.execSQL("CREATE TABLE meds(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, dose TEXT NOT NULL, time TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1)");
+        db.execSQL("CREATE TABLE doses(id INTEGER PRIMARY KEY, med_id INTEGER NOT NULL, day TEXT NOT NULL, name TEXT NOT NULL, dose TEXT NOT NULL, scheduled TEXT NOT NULL, status TEXT NOT NULL, recorded INTEGER NOT NULL, UNIQUE(med_id,day))");
+    }
+    @Override public void onUpgrade(SQLiteDatabase db,int oldV,int newV) { throw new IllegalStateException("Migration required"); }
+    void save(long id,long time,String kind,double a,Double b,String note) {
+        ContentValues v=new ContentValues(); v.put("time",time); v.put("kind",kind); v.put("a",a); if(b==null)v.putNull("b");else v.put("b",b); v.put("note",note); v.put("source","manual");
+        if(id==0)getWritableDatabase().insertOrThrow("entries",null,v);else getWritableDatabase().update("entries",v,"id=?",new String[]{""+id});
+    }
+    void delete(long id) { getWritableDatabase().delete("entries","id=?",new String[]{""+id}); }
+    List<Entry> entries(long start,long end,String kind) {
+        ArrayList<Entry> r=new ArrayList<>(); String sql="SELECT id,time,kind,a,b,note,source FROM entries WHERE time>=? AND time<?"; String[] args={""+start,""+end};
+        if(kind!=null){sql+=" AND kind=?";args=new String[]{""+start,""+end,kind};}
+        try(Cursor c=getReadableDatabase().rawQuery(sql+" ORDER BY time DESC,id DESC",args)){while(c.moveToNext())r.add(new Entry(c));}return r;
+    }
+    List<Med> meds() { ArrayList<Med> r=new ArrayList<>();try(Cursor c=getReadableDatabase().rawQuery("SELECT id,name,dose,time,active FROM meds WHERE active=1 ORDER BY time,id",null)){while(c.moveToNext())r.add(new Med(c));}return r; }
+    void addMed(String n,String d,String t) { ContentValues v=new ContentValues();v.put("name",n);v.put("dose",d);v.put("time",t);getWritableDatabase().insertOrThrow("meds",null,v); }
+    void archive(long id) { ContentValues v=new ContentValues();v.put("active",0);getWritableDatabase().update("meds",v,"id=?",new String[]{""+id}); }
+    List<Dose> doses(String day) { ArrayList<Dose> r=new ArrayList<>();try(Cursor c=getReadableDatabase().rawQuery("SELECT id,med_id,day,name,dose,scheduled,status,recorded FROM doses"+(day==null?"":" WHERE day=?")+" ORDER BY day DESC,scheduled",day==null?null:new String[]{day})){while(c.moveToNext())r.add(new Dose(c));}return r; }
+    void mark(Med m,String day,String status,long at) { ContentValues v=new ContentValues();v.put("med_id",m.id);v.put("day",day);v.put("name",m.name);v.put("dose",m.dose);v.put("scheduled",m.time);v.put("status",status);v.put("recorded",at);getWritableDatabase().insertWithOnConflict("doses",null,v,SQLiteDatabase.CONFLICT_REPLACE); }
+    void clearDose(long id) { getWritableDatabase().delete("doses","id=?",new String[]{""+id}); }
+}
