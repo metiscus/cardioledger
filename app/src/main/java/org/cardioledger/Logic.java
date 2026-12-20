@@ -6,6 +6,9 @@ import java.util.*;
 final class Logic {
     static final double ML_PER_OZ = 29.5735295625;
     static final double MGDL_PER_MMOL = 18.0156;
+    static final double LB_PER_KG = 2.2046226218;
+    static double lbToKg(double lb) { return lb/LB_PER_KG; }
+    static double kgToLb(double kg) { return kg*LB_PER_KG; }
     static final long EARLIEST_PLAUSIBLE = 1420070400000L; // 2015-01-01 UTC
 
     static final class Glucose {

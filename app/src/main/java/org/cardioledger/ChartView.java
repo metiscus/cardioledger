@@ -24,7 +24,7 @@ final class ChartView extends View {
     private static final int INK=0xff14262f, MUTED=0xff566b76, GRID=0xffe3eaee, LIMIT=0xffe8475f;
     private static final DateTimeFormatter DAY=DateTimeFormatter.ofPattern("MMM d"), DAY_TIME=DateTimeFormatter.ofPattern("MMM d, HH:mm");
 
-    private final float d=getResources().getDisplayMetrics().density;
+    private float d=getResources().getDisplayMetrics().density;
     private final ZoneId zone=ZoneId.systemDefault();
     private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG), label=new Paint(Paint.ANTI_ALIAS_FLAG);
     private List<Series> series=Collections.emptyList();
@@ -35,6 +35,9 @@ final class ChartView extends View {
         super(c);
         label.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP,11,getResources().getDisplayMetrics()));
     }
+
+    /** Pins the scale used for line widths and text, so a chart drawn into a PDF looks the same on every screen density. */
+    void fixDensity(float density) { d=density; label.setTextSize(11*density); }
 
     void set(List<Series> series, boolean bars, double limit, String unit, long from, long to) {
         this.series=series; this.bars=bars; this.limit=limit; this.unit=unit; this.from=from; this.to=to; sel=-1;

@@ -35,10 +35,16 @@ public final class MainActivity extends Activity {
     LinearLayout card(){LinearLayout l=column();android.graphics.drawable.GradientDrawable g=new android.graphics.drawable.GradientDrawable();g.setColor(Color.WHITE);g.setCornerRadius(dp(16));g.setStroke(dp(1),0xffe0e8ec);l.setBackground(g);l.setPadding(dp(16),dp(14),dp(16),dp(14));LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(12);body.addView(l,p);return l;}
     long start(LocalDate d){return Logic.start(d,zone);}
     List<Store.Entry> entries(LocalDate d,String k){return store.entries(start(d),start(d.plusDays(1)),k);}
-    String label(String k){for(int i=0;i<KINDS.length;i++)if(KINDS[i].equals(k))return LABELS[i];return k;}
+    boolean kg(){return Charts.kg(prefs);}
+    String weightUnit(){return kg()?"kg":"lb";}
+    double wDisp(double lb){return kg()?Logic.lbToKg(lb):lb;}
+    List<Store.Entry> allEntries(LocalDate d,String k){return store.allEntries(start(d),start(d.plusDays(1)),k);}
+    /** First non-test weight logged on a day, in pounds, or null. */
+    Double dailyWeight(LocalDate d){List<Store.Entry> es=entries(d,"weight");return es.isEmpty()?null:es.get(es.size()-1).a;}
+    String label(String k){if(k.equals("weight"))return "Weight ("+weightUnit()+")";for(int i=0;i<KINDS.length;i++)if(KINDS[i].equals(k))return LABELS[i];return k;}
     String num(double x){return Logic.number(x);}
     String clock(long t){return Instant.ofEpochMilli(t).atZone(zone).format(DateTimeFormatter.ofPattern("HH:mm"));}
-    String value(Store.Entry e){if(e.kind.equals("symptoms"))return e.note;return num(e.a)+(e.b==null?"":" / "+num(e.b));}
+    String value(Store.Entry e){if(e.kind.equals("symptoms"))return e.note;return num(e.kind.equals("weight")?wDisp(e.a):e.a)+(e.b==null?"":" / "+num(e.b));}
     void dayBar(){LinearLayout l=card();title(l,day.format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy")));split(l,"Previous day",()->{day=day.minusDays(1);render();},"Next day",()->{if(day.isBefore(LocalDate.now(zone)))day=day.plusDays(1);render();});addButton(l,"Choose date",()->new DatePickerDialog(this,(v,y,m,d)->{LocalDate chosen=LocalDate.of(y,m+1,d);if(!chosen.isAfter(LocalDate.now(zone))){day=chosen;render();}},day.getYear(),day.getMonthValue()-1,day.getDayOfMonth()).show());}
     double sum(String k,LocalDate d){double s=0;for(Store.Entry e:entries(d,k))s+=e.a;return s;}
     void medication(){LinearLayout l=card();title(l,"Medication schedule");if(day.equals(LocalDate.now(zone))){List<Store.Dose> ds=store.doses(day.toString());Map<Long,Store.Dose> map=new HashMap<>();for(Store.Dose d:ds)map.put(d.medId,d);for(Store.Med m:store.meds()){Store.Dose d=map.remove(m.id);line(l,m.time+" · "+m.name+" · "+m.dose+(d==null?"\nNot recorded":"\n"+d.status+" at "+clock(d.recorded)));if(d==null)addButton(l,"Record dose",()->markDose(m));else addButton(l,"Correct record",()->doseOptions(d));}for(Store.Dose d:map.values())showDose(l,d);addButton(l,"Manage schedule",()->{page="Settings";render();});}else{line(l,"Historical recorded doses only; current prescriptions are not projected backwards.");for(Store.Dose d:store.doses(day.toString()))showDose(l,d);}}
@@ -51,16 +57,16 @@ public final class MainActivity extends Activity {
     void editEntry(String k,Store.Entry old,Double preset){LinearLayout l=dialogBody();boolean symptoms=k.equals("symptoms"),bp=k.equals("bp"),liquid=k.equals("fluid")||k.equals("urine");
         LocalTime now=LocalTime.now(zone);LocalTime defaultTime=old==null?now:Instant.ofEpochMilli(old.time).atZone(zone).toLocalTime();final long[] time={old==null?Math.min(System.currentTimeMillis(),Logic.timestamp(day,now,zone)):old.time};
         TextView timeLabel=text("Measured: "+clock(time[0]),15,INK);l.addView(timeLabel);addButton(l,"Change time",()->new TimePickerDialog(this,(v,h,m)->{time[0]=Logic.timestamp(day,LocalTime.of(h,m),zone);timeLabel.setText("Measured: "+clock(time[0]));},defaultTime.getHour(),defaultTime.getMinute(),true).show());
-        EditText a=symptoms?null:field(l,bp?"Systolic (mmHg)":label(k),old!=null?num(old.a):preset==null?"":num(preset),true);
+        EditText a=symptoms?null:field(l,bp?"Systolic (mmHg)":label(k),old!=null?num(k.equals("weight")?wDisp(old.a):old.a):preset==null?"":num(preset),true);
         EditText b=bp?field(l,"Diastolic (mmHg)",old!=null&&old.b!=null?num(old.b):"",true):null;
         Spinner units=new Spinner(this);if(liquid){units.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"mL","US fl oz"}));l.addView(units);}
         if(symptoms)line(l,"Describe breathlessness, swelling, dizziness, fatigue, trouble lying flat, or other changes. Record absence of symptoms if desired.");
-        EditText note=field(l,symptoms?"Symptoms / severity":k.equals("glucose")?"Context (fasting, before/after meal, etc.)":"Context / note (optional)",old==null?"":old.note,false);
-        ScrollView scroll=new ScrollView(this);scroll.addView(l);AlertDialog d=new AlertDialog.Builder(this).setTitle(label(k)).setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();d.setOnShowListener(x->d.getButton(-1).setOnClickListener(v->{try{if(time[0]>System.currentTimeMillis())throw new IllegalArgumentException("Measurement cannot be in the future");double val=symptoms?0:(k.equals("sodium")||k.equals("urine")?Logic.nonnegative(input(a)):Logic.positive(input(a)));Double second=bp?Logic.positive(input(b)):null;if(liquid&&units.getSelectedItemPosition()==1)val*=Logic.ML_PER_OZ;if(!Double.isFinite(val))throw new IllegalArgumentException("Invalid amount");if(k.equals("spo2")&&val>100)throw new IllegalArgumentException("Oxygen saturation cannot exceed 100%");if(symptoms&&input(note).isEmpty())throw new IllegalArgumentException("Enter a symptom note");store.save(old==null?0:old.id,time[0],k,val,second,input(note));d.dismiss();render();}catch(IllegalArgumentException ex){toast("Check entry: "+ex.getMessage());}}));d.show();}
-    void history(){dayBar();LinearLayout l=card();title(l,"Measurements");List<Store.Entry> es=entries(day,null);if(es.isEmpty())line(l,"No entries for this date.");for(Store.Entry e:es){line(l,clock(e.time)+" · "+label(e.kind)+" · "+value(e)+(e.note.isEmpty()||e.kind.equals("symptoms")?"":"\n"+e.note));split(l,"Edit",()->editEntry(e.kind,e,null),"Delete",()->new AlertDialog.Builder(this).setTitle("Delete this measurement?").setNegativeButton("Cancel",null).setPositiveButton("Delete",(d,w)->{store.delete(e.id);render();}).show());}medication();}
+        EditText note=field(l,symptoms?"Symptoms / severity":k.equals("glucose")?"Context (fasting, before/after meal, etc.)":"Context / note (optional)",old==null?"":old.note,false);CheckBox excl=new CheckBox(this);excl.setText("Test reading: leave out of charts, summaries and reports");excl.setChecked(old!=null&&old.excluded);l.addView(excl);
+        ScrollView scroll=new ScrollView(this);scroll.addView(l);AlertDialog d=new AlertDialog.Builder(this).setTitle(label(k)).setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();d.setOnShowListener(x->d.getButton(-1).setOnClickListener(v->{try{if(time[0]>System.currentTimeMillis())throw new IllegalArgumentException("Measurement cannot be in the future");double val=symptoms?0:(k.equals("sodium")||k.equals("urine")?Logic.nonnegative(input(a)):Logic.positive(input(a)));Double second=bp?Logic.positive(input(b)):null;if(liquid&&units.getSelectedItemPosition()==1)val*=Logic.ML_PER_OZ;if(k.equals("weight")&&kg())val=Logic.kgToLb(val);if(!Double.isFinite(val))throw new IllegalArgumentException("Invalid amount");if(k.equals("spo2")&&val>100)throw new IllegalArgumentException("Oxygen saturation cannot exceed 100%");if(symptoms&&input(note).isEmpty())throw new IllegalArgumentException("Enter a symptom note");store.save(old==null?0:old.id,time[0],k,val,second,input(note),excl.isChecked());d.dismiss();render();}catch(IllegalArgumentException ex){toast("Check entry: "+ex.getMessage());}}));d.show();}
+    void history(){dayBar();LinearLayout l=card();title(l,"Measurements");List<Store.Entry> es=allEntries(day,null);if(es.isEmpty())line(l,"No entries for this date.");for(Store.Entry e:es){line(l,clock(e.time)+" · "+label(e.kind)+" · "+value(e)+(e.excluded?" (test: left out of charts and reports)":"")+(e.note.isEmpty()||e.kind.equals("symptoms")?"":"\n"+e.note));split(l,"Edit",()->editEntry(e.kind,e,null),"Delete",()->new AlertDialog.Builder(this).setTitle("Delete this measurement?").setNegativeButton("Cancel",null).setPositiveButton("Delete",(d,w)->{store.delete(e.id);render();}).show());}medication();}
     void addMed(){LinearLayout l=dialogBody();EditText n=field(l,"Medication name","",false),dose=field(l,"Prescribed dose (include units)","",false);final LocalTime[] time={LocalTime.of(8,0)};TextView t=text("Scheduled: 08:00",15,INK);l.addView(t);addButton(l,"Choose time",()->new TimePickerDialog(this,(v,h,m)->{time[0]=LocalTime.of(h,m);t.setText("Scheduled: "+time[0]);},time[0].getHour(),time[0].getMinute(),true).show());AlertDialog d=new AlertDialog.Builder(this).setTitle("Daily dose schedule").setView(l).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();d.setOnShowListener(x->d.getButton(-1).setOnClickListener(v->{if(input(n).isEmpty()||input(dose).isEmpty()){toast("Enter medication name and prescribed dose");return;}store.addMed(input(n),input(dose),time[0].toString());d.dismiss();render();}));d.show();}
     String stamp(long t){return Instant.ofEpochMilli(t).atZone(zone).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);}
-    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==REPORT){saveReport(result,data);return;}if(req!=EXPORT||result!=RESULT_OK||data==null||data.getData()==null)return;try(OutputStream out=getContentResolver().openOutputStream(data.getData());Writer w=new OutputStreamWriter(Objects.requireNonNull(out),StandardCharsets.UTF_8)){w.write("type,timestamp,local_day,value,secondary,note,source,medication,dose,scheduled,status\n");for(Store.Entry e:store.entries(Long.MIN_VALUE,Long.MAX_VALUE,null)){w.write(Logic.csv(e.kind)+","+Logic.csv(stamp(e.time))+","+Logic.csv(Instant.ofEpochMilli(e.time).atZone(zone).toLocalDate().toString())+","+(e.kind.equals("symptoms")?"":Double.toString(e.a))+","+(e.b==null?"":e.b)+","+Logic.safeCsv(e.note)+","+Logic.csv(e.source)+",,,,\n");}for(Store.Dose d:store.doses(null)){w.write("medication,"+Logic.csv(stamp(d.recorded))+","+Logic.csv(d.day)+",,,,manual,"+Logic.safeCsv(d.name)+","+Logic.safeCsv(d.dose)+","+Logic.csv(d.scheduled)+","+Logic.csv(d.status)+"\n");}w.flush();toast("CSV exported");}catch(Exception e){toast("Export failed: "+e.getMessage());}}
+    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==REPORT){saveReport(result,data);return;}if(req!=EXPORT||result!=RESULT_OK||data==null||data.getData()==null)return;try(OutputStream out=getContentResolver().openOutputStream(data.getData());Writer w=new OutputStreamWriter(Objects.requireNonNull(out),StandardCharsets.UTF_8)){w.write("type,timestamp,local_day,value,secondary,note,source,medication,dose,scheduled,status,excluded\n");for(Store.Entry e:store.allEntries(Long.MIN_VALUE,Long.MAX_VALUE,null)){w.write(Logic.csv(e.kind)+","+Logic.csv(stamp(e.time))+","+Logic.csv(Instant.ofEpochMilli(e.time).atZone(zone).toLocalDate().toString())+","+(e.kind.equals("symptoms")?"":Double.toString(e.a))+","+(e.b==null?"":e.b)+","+Logic.safeCsv(e.note)+","+Logic.csv(e.source)+",,,,"+(e.excluded?"yes":"")+"\n");}for(Store.Dose d:store.doses(null)){w.write("medication,"+Logic.csv(stamp(d.recorded))+","+Logic.csv(d.day)+",,,,manual,"+Logic.safeCsv(d.name)+","+Logic.safeCsv(d.dose)+","+Logic.csv(d.scheduled)+","+Logic.csv(d.status)+",\n");}w.flush();toast("CSV exported");}catch(Exception e){toast("Export failed: "+e.getMessage());}}
     // ---- layout, charts, optional tracking ----
     boolean tracked(String k){return Charts.tracked(prefs,k);}
     android.graphics.drawable.Drawable ripple(int fill,int radius){android.graphics.drawable.GradientDrawable g=new android.graphics.drawable.GradientDrawable();g.setColor(fill);g.setCornerRadius(radius);return new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x22000000),g,null);}
@@ -86,12 +92,40 @@ public final class MainActivity extends Activity {
         switch(page){case "History": history();break;case "Trends": trends();break;case "Settings":settings();meterCard();reportCard();break;default:today();}
     }
 
-    void metricRow(LinearLayout l,String label,String value,boolean logged,String right,Runnable f){
-        LinearLayout r=row();r.setGravity(Gravity.CENTER_VERTICAL);r.setPadding(dp(14),dp(10),dp(14),dp(10));r.setBackground(ripple(BG,dp(12)));r.setOnClickListener(v->f.run());
-        LinearLayout c=column();TextView a=text(label,13,MUTED);a.setPadding(0,0,0,0);TextView b=text(value,logged?19:16,logged?INK:MUTED);b.setPadding(0,dp(2),0,0);if(logged)b.setTypeface(null,Typeface.BOLD);c.addView(a);c.addView(b);
-        r.addView(c,new LinearLayout.LayoutParams(0,-2,1));TextView t=text(right,14,logged?MUTED:ACCENT);if(!logged)t.setTypeface(null,Typeface.BOLD);r.addView(t);
-        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(8);l.addView(r,p);}
 
+    /** One metric on Today: every reading of the day (oldest first, tap to edit) plus a quick summary when there are several. */
+    void metricBlock(LinearLayout l,String k){
+        List<Store.Entry> es=allEntries(day,k);Collections.reverse(es);
+        LinearLayout box=column();box.setBackground(ripple(BG,dp(12)));box.setPadding(dp(14),dp(8),dp(14),dp(10));
+        LinearLayout head=row();head.setGravity(Gravity.CENTER_VERTICAL);TextView a=text(label(k),13,MUTED);a.setPadding(0,0,0,0);head.addView(a,new LinearLayout.LayoutParams(0,-2,1));
+        TextView add=text("+ Add",14,ACCENT);add.setTypeface(null,Typeface.BOLD);add.setPadding(dp(12),dp(6),0,dp(6));head.addView(add);head.setOnClickListener(v->editEntry(k,null,null));box.addView(head);
+        if(es.isEmpty())box.addView(text("Not logged",16,MUTED));
+        List<Store.Entry> real=new ArrayList<>();
+        for(Store.Entry e:es){if(!e.excluded)real.add(e);
+            String tag=k.equals("glucose")&&!Logic.glucoseTag(e.note).equals("Untagged")?"  \u00b7  "+Logic.glucoseTag(e.note):"";
+            LinearLayout r=row();r.setGravity(Gravity.CENTER_VERTICAL);r.setOnClickListener(v->editEntry(k,e,null));
+            TextView t=text(clock(e.time),13,MUTED);t.setPadding(0,dp(6),dp(14),dp(6));
+            TextView val=text(value(e)+tag+(e.excluded?"  (test)":""),e.excluded?15:18,e.excluded?MUTED:INK);val.setPadding(0,dp(6),0,dp(6));
+            if(e.excluded)val.setPaintFlags(val.getPaintFlags()|android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);else val.setTypeface(null,Typeface.BOLD);
+            r.addView(t);r.addView(val);box.addView(r);}
+        if(real.size()>1)box.addView(text(dayStats(k,real),12,MUTED));
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(8);l.addView(box,p);}
+    String dayStats(String k,List<Store.Entry> es){
+        double sa=0,sb=0,mn=Double.MAX_VALUE,mx=-Double.MAX_VALUE;int nb=0;
+        for(Store.Entry e:es){double a=k.equals("weight")?wDisp(e.a):e.a;sa+=a;mn=Math.min(mn,a);mx=Math.max(mx,a);if(e.b!=null){sb+=e.b;nb++;}}
+        return es.size()+" readings \u00b7 average "+num(sa/es.size())+(k.equals("bp")?(nb>0?"/"+num(sb/nb):""):" \u00b7 range "+Logic.range(mn,mx));}
+    void row3(LinearLayout l,String a,String b,String c,boolean head){
+        LinearLayout r=row();int col=head?MUTED:INK;
+        TextView x=text(a,head?12:14,col),y=text(b,head?12:14,col),z=text(c,head?12:14,col);if(head){x.setTypeface(null,Typeface.BOLD);y.setTypeface(null,Typeface.BOLD);z.setTypeface(null,Typeface.BOLD);}
+        r.addView(x,new LinearLayout.LayoutParams(0,-2,1.3f));r.addView(y,new LinearLayout.LayoutParams(0,-2,1f));r.addView(z,new LinearLayout.LayoutParams(0,-2,1f));l.addView(r);}
+    /** Day-to-day weight: first reading of each day and the change from the previous calendar day. */
+    void weightDays(){
+        LinearLayout l=card();title(l,"Day to day");
+        line(l,"First weight logged each day, and the change from the day before. (n) is the number of readings that day. A dash means the previous day has no reading.");
+        row3(l,"Date","Weight","Change",true);LocalDate today=LocalDate.now(zone);boolean any=false;
+        for(int i=0;i<14;i++){LocalDate d=today.minusDays(i);Double w=dailyWeight(d);if(w==null)continue;any=true;int n=entries(d,"weight").size();Double p=dailyWeight(d.minusDays(1));
+            row3(l,d.format(DateTimeFormatter.ofPattern("EEE MMM d"))+(n>1?" ("+n+")":""),num(wDisp(w))+" "+weightUnit(),p==null?"\u2014":String.format(Locale.US,"%+.1f %s",wDisp(w)-wDisp(p),weightUnit()),false);}
+        if(!any)line(l,"No weights in the last 14 days.");}
     void chips(LinearLayout parent,String[] names,int selected,java.util.function.IntConsumer pick){
         HorizontalScrollView hs=new HorizontalScrollView(this);hs.setHorizontalScrollBarEnabled(false);LinearLayout r=row();hs.addView(r);View sel=null;
         for(int i=0;i<names.length;i++){final int idx=i;boolean on=i==selected;TextView c=text(names[i],14,on?Color.WHITE:PRIMARY);c.setPadding(dp(14),dp(8),dp(14),dp(8));c.setGravity(Gravity.CENTER);c.setBackground(ripple(on?PRIMARY:TONE,dp(20)));c.setOnClickListener(v->pick.accept(idx));
@@ -100,8 +134,9 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,-2);hp.bottomMargin=dp(8);parent.addView(hs,hp);}
 
     void today(){dayBar();LinearLayout l=card();title(l,"Daily measurements");
-        for(String k:new String[]{"weight","bp","pulse","glucose","spo2"}){List<Store.Entry> es=entries(day,k);boolean has=!es.isEmpty();metricRow(l,label(k),has?value(es.get(0)):"Not logged",has,has?clock(es.get(0).time):"Add",()->editEntry(k,null,null));}
-        if(!entries(day,"weight").isEmpty()){Store.Entry cur=entries(day,"weight").get(0);for(int n:new int[]{1,7}){List<Store.Entry> old=entries(day.minusDays(n),"weight");line(l,n+"-day weight change: "+(old.isEmpty()?"No comparison":String.format(Locale.US,"%+.1f lb",cur.a-old.get(0).a)));}}
+        for(String k:new String[]{"weight","bp","pulse","glucose","spo2"})metricBlock(l,k);
+        Double curW=dailyWeight(day);
+        if(curW!=null){for(int n:new int[]{1,7}){Double oldW=dailyWeight(day.minusDays(n));line(l,(n==1?"Weight vs yesterday: ":"Weight vs 7 days ago: ")+(oldW==null?"no comparison":String.format(Locale.US,"%+.1f %s",wDisp(curW)-wDisp(oldW),weightUnit())));}line(l,"Compares the first weight logged each day.");}
         if(tracked("fluid")){l=card();title(l,"Water & fluids");double fluid=sum("fluid",day),limit=prefs.getFloat("fluid",0);line(l,num(fluid)+" mL logged"+(limit>0?" / "+num(limit)+" mL prescribed\n"+(fluid>limit?num(fluid-limit)+" mL above recorded limit":num(limit-fluid)+" mL remaining"):" \u00b7 No prescribed limit set"));
             if(limit>0){ProgressBar bar=new ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal);bar.setMax(1000);bar.setProgress((int)Math.min(1000,1000*fluid/limit));bar.getProgressDrawable().setTint(fluid>limit?ACCENT:TEAL);l.addView(bar);}
             split(l,"+ 250 mL",()->editEntry("fluid",null,250.0),"+ 500 mL",()->editEntry("fluid",null,500.0));addButton(l,"Other amount / fl oz",()->editEntry("fluid",null,null));}
@@ -120,7 +155,7 @@ public final class MainActivity extends Activity {
         chips(l,names,kinds.indexOf(k),i->{prefs.edit().putString("chart_kind",kinds.get(i)).apply();render();});
         chips(l,new String[]{"7 days","30 days","90 days"},ri,i->{prefs.edit().putInt("chart_days",ranges[i]).apply();render();});
         if(kind.equals("glucose")){line(l,"Filter by meal context (from the meter, or words like \"fasting\" in a note)");chips(l,Logic.GLUCOSE_FILTERS,gi,i->{prefs.edit().putString("chart_gf",Logic.GLUCOSE_FILTERS[i]).apply();render();});}
-        l=card();title(l,label(k)+(kind.equals("glucose")&&gi>0?" \u00b7 "+gf:""));chart(l,kind,days,gf);}
+        l=card();title(l,label(k)+(kind.equals("glucose")&&gi>0?" \u00b7 "+gf:""));chart(l,kind,days,gf);if(kind.equals("weight"))weightDays();}
 
 
     void chart(LinearLayout l,String k,int days,String gf){
@@ -147,6 +182,8 @@ public final class MainActivity extends Activity {
             startActivity(Intent.createChooser(s,"Share report"));}catch(Exception e){toast("Report failed: "+e.getMessage());}}
 
     void settings(){
+        LinearLayout u=card();title(u,"Units");line(u,"Weight is stored in pounds and shown in the unit you choose. CSV exports always use pounds.");
+        chips(u,new String[]{"Pounds (lb)","Kilograms (kg)"},kg()?1:0,i->{prefs.edit().putString("weight_unit",i==1?"kg":"lb").apply();render();});
         LinearLayout l=card();title(l,"Optional tracking");line(l,"Turn on only what your care team asked you to track. Hidden items stay off Today and Trends; anything already logged is kept.");
         String[][] opts={{"fluid","Water & fluid intake"},{"sodium","Sodium intake"},{"urine","Urine output"}};
         for(String[] o:opts){Switch sw=new Switch(this);sw.setText(o[1]);sw.setTextSize(16);sw.setTextColor(INK);sw.setPadding(0,dp(8),0,dp(8));sw.setChecked(tracked(o[0]));sw.setOnCheckedChangeListener((b,on)->{prefs.edit().putBoolean("track_"+o[0],on).apply();render();});l.addView(sw);}
@@ -181,11 +218,11 @@ public final class MainActivity extends Activity {
             @android.annotation.SuppressLint("MissingPermission") public void found(android.bluetooth.BluetoothDevice d){if(!seen.add(d.getAddress()))return;String n=d.getName()==null?d.getAddress():d.getName();list.addView(button("Use "+n,()->meter.connect(d)));}
             public void status(String s){status.setText(s);}
             public void finished(List<Logic.Glucose> rs,int unreadable,String error){
-                int added=0,dup=0,implausible=0,control=0;long now=System.currentTimeMillis();
-                for(Logic.Glucose g:rs){if(g.control()){control++;continue;}if(!Logic.plausible(g,now)){implausible++;continue;}
+                int added=0,dup=0,implausible=0,control=0,fixed=0;long now=System.currentTimeMillis();
+                for(Logic.Glucose g:rs){if(g.control()){control++;if(store.excludeImported("meter",g.seq+"@"+g.time))fixed++;continue;}if(!Logic.plausible(g,now)){implausible++;continue;}
                     String note="Meter reading #"+g.seq+(g.context.isEmpty()?"":" \u00b7 "+g.context)+" (meter clock)";
                     if(store.saveImported("meter",g.seq+"@"+g.time,g.time,g.mgdl,note))added++;else dup++;}
-                String s=(error==null?"Done. ":error+"\n")+added+" new, "+dup+" already saved"+(control>0?", "+control+" control-solution tests ignored":"")+(implausible+unreadable>0?", "+(implausible+unreadable)+" skipped (unreadable or implausible time)":"")+".";
+                String s=(error==null?"Done. ":error+"\n")+added+" new, "+dup+" already saved"+(control>0?", "+control+" control-solution tests ignored"+(fixed>0?" ("+fixed+" saved by an earlier version, now left out of charts and reports)":""):"")+(implausible+unreadable>0?", "+(implausible+unreadable)+" skipped (unreadable or implausible time)":"")+".";
                 status.setText(s);render();}});
         ScrollView sv=new ScrollView(this);sv.addView(list);
         new AlertDialog.Builder(this).setTitle("Sync glucose meter").setView(sv).setNegativeButton("Close",null).setOnDismissListener(x->{meter.close();meter=null;}).show();

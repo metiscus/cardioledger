@@ -7,8 +7,8 @@ import java.util.*;
 
 final class Store extends SQLiteOpenHelper {
     static final class Entry {
-        long id, time; String kind, note, source; double a; Double b;
-        Entry(Cursor c) { id=c.getLong(0); time=c.getLong(1); kind=c.getString(2); a=c.getDouble(3); b=c.isNull(4)?null:c.getDouble(4); note=c.getString(5); source=c.getString(6); }
+        long id, time; String kind, note, source; double a; Double b; boolean excluded;
+        Entry(Cursor c) { id=c.getLong(0); time=c.getLong(1); kind=c.getString(2); a=c.getDouble(3); b=c.isNull(4)?null:c.getDouble(4); note=c.getString(5); source=c.getString(6); excluded=c.getInt(7)==1; }
     }
     static final class Med {
         long id; String name,dose,time; boolean active;
@@ -18,9 +18,9 @@ final class Store extends SQLiteOpenHelper {
         long id,medId,recorded; String day,name,dose,scheduled,status;
         Dose(Cursor c) { id=c.getLong(0); medId=c.getLong(1); day=c.getString(2); name=c.getString(3); dose=c.getString(4); scheduled=c.getString(5); status=c.getString(6); recorded=c.getLong(7); }
     }
-    Store(Context c) { super(c,"ledger.db",null,2); }
+    Store(Context c) { super(c,"ledger.db",null,3); }
     @Override public void onCreate(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE entries(id INTEGER PRIMARY KEY, time INTEGER NOT NULL, kind TEXT NOT NULL, a REAL NOT NULL, b REAL, note TEXT NOT NULL, source TEXT NOT NULL, ext_id TEXT)");
+        db.execSQL("CREATE TABLE entries(id INTEGER PRIMARY KEY, time INTEGER NOT NULL, kind TEXT NOT NULL, a REAL NOT NULL, b REAL, note TEXT NOT NULL, source TEXT NOT NULL, ext_id TEXT, excluded INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE UNIQUE INDEX entries_ext ON entries(source,ext_id)");
         db.execSQL("CREATE INDEX entries_time ON entries(time)");
         db.execSQL("CREATE INDEX entries_kind_time ON entries(kind,time)");
@@ -28,12 +28,15 @@ final class Store extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE doses(id INTEGER PRIMARY KEY, med_id INTEGER NOT NULL, day TEXT NOT NULL, name TEXT NOT NULL, dose TEXT NOT NULL, scheduled TEXT NOT NULL, status TEXT NOT NULL, recorded INTEGER NOT NULL, UNIQUE(med_id,day))");
     }
     @Override public void onUpgrade(SQLiteDatabase db,int oldV,int newV) {
-        if (oldV!=1 || newV!=2) throw new IllegalStateException("Migration required");
-        db.execSQL("ALTER TABLE entries ADD COLUMN ext_id TEXT");
-        db.execSQL("CREATE UNIQUE INDEX entries_ext ON entries(source,ext_id)");
+        if (oldV<1 || newV!=3) throw new IllegalStateException("Migration required");
+        if (oldV<2) {
+            db.execSQL("ALTER TABLE entries ADD COLUMN ext_id TEXT");
+            db.execSQL("CREATE UNIQUE INDEX entries_ext ON entries(source,ext_id)");
+        }
+        if (oldV<3) db.execSQL("ALTER TABLE entries ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0");
     }
-    void save(long id,long time,String kind,double a,Double b,String note) {
-        ContentValues v=new ContentValues(); v.put("time",time); v.put("kind",kind); v.put("a",a); if(b==null)v.putNull("b");else v.put("b",b); v.put("note",note);
+    void save(long id,long time,String kind,double a,Double b,String note,boolean excluded) {
+        ContentValues v=new ContentValues(); v.put("time",time); v.put("kind",kind); v.put("a",a); if(b==null)v.putNull("b");else v.put("b",b); v.put("note",note); v.put("excluded",excluded?1:0);
         // Edits keep the original source/ext_id so imported readings are not re-imported as duplicates.
         if(id==0){v.put("source","manual");getWritableDatabase().insertOrThrow("entries",null,v);}else getWritableDatabase().update("entries",v,"id=?",new String[]{""+id});
     }
@@ -48,8 +51,17 @@ final class Store extends SQLiteOpenHelper {
         return false;
     }
     void delete(long id) { getWritableDatabase().delete("entries","id=?",new String[]{""+id}); }
-    List<Entry> entries(long start,long end,String kind) {
-        ArrayList<Entry> r=new ArrayList<>(); String sql="SELECT id,time,kind,a,b,note,source FROM entries WHERE time>=? AND time<?"; String[] args={""+start,""+end};
+    /** Entries for charts, summaries and reports: readings marked as test are left out. */
+    List<Entry> entries(long start,long end,String kind) { return query(start,end,kind,false); }
+    /** Every entry, including readings marked as test. */
+    List<Entry> allEntries(long start,long end,String kind) { return query(start,end,kind,true); }
+    /** Marks an already-imported reading as test (used for control-solution results imported by an earlier version). */
+    boolean excludeImported(String source,String extId) {
+        ContentValues v=new ContentValues(); v.put("excluded",1);
+        return getWritableDatabase().update("entries",v,"source=? AND ext_id=? AND excluded=0",new String[]{source,extId})>0;
+    }
+    private List<Entry> query(long start,long end,String kind,boolean withExcluded) {
+        ArrayList<Entry> r=new ArrayList<>(); String sql="SELECT id,time,kind,a,b,note,source,excluded FROM entries WHERE time>=? AND time<?"+(withExcluded?"":" AND excluded=0"); String[] args={""+start,""+end};
         if(kind!=null){sql+=" AND kind=?";args=new String[]{""+start,""+end,kind};}
         try(Cursor c=getReadableDatabase().rawQuery(sql+" ORDER BY time DESC,id DESC",args)){while(c.moveToNext())r.add(new Entry(c));}return r;
     }

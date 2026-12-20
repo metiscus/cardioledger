@@ -34,9 +34,12 @@ final class Report {
     private final TextPaint body=paint(10,false,Color.BLACK), bold=paint(10,true,Color.BLACK), small=paint(8,false,MUTED), h2=paint(13,true,PRIMARY);
     private final Paint rule=new Paint();
     private String[] hdr; private float[] hdrW;
+    private boolean kg;
+    /** Converts a stored value (weight is stored in pounds) to the display unit. */
+    private double cv(String k, double x) { return k.equals("weight") && kg ? Logic.lbToKg(x) : x; }
 
     private Report(Context ctx, Store store, ZoneId zone, SharedPreferences prefs, int days) {
-        this.ctx=ctx; this.store=store; this.zone=zone; this.prefs=prefs; this.days=days;
+        this.kg=Charts.kg(prefs); this.ctx=ctx; this.store=store; this.zone=zone; this.prefs=prefs; this.days=days;
         rule.setColor(RULE); rule.setStrokeWidth(0.7f);
     }
 
@@ -106,7 +109,7 @@ final class Report {
         text("Generated "+DateTimeFormatter.ofPattern("MMM d, yyyy HH:mm").format(ZonedDateTime.now(zone)),small);
         y+=4;
         text("This is a plain record of values the patient entered by hand or imported from a Bluetooth glucose meter. Meter readings use the meter's own clock. "
-            +"Meter control-solution tests are excluded. The report makes no interpretation: it contains no targets, alerts or advice.",body);
+            +"Meter control-solution tests and readings the patient marked as test are excluded. The report makes no interpretation: it contains no targets, alerts or advice.",body);
 
         heading("Summary");
         List<String[]> rows=new ArrayList<>();
@@ -124,8 +127,23 @@ final class Report {
         for (String k : kinds) {
             Charts.Result r=Charts.build(ctx,store,zone,prefs,k,days,"All");
             ensure(240);
-            text(Logic.shortName(k)+" ("+Logic.unit(k)+")",bold);
+            text(Logic.shortName(k)+" ("+Charts.unit(prefs,k)+")",bold);
             chart(r.view); text(r.summary,small); y+=8;
+        }
+
+        List<Store.Entry> weights=byKind.getOrDefault("weight",Collections.emptyList());
+        if (!weights.isEmpty()) {
+            heading("Daily weight");
+            TreeMap<LocalDate,List<Store.Entry>> perDay=new TreeMap<>();
+            for (Store.Entry e : weights) perDay.computeIfAbsent(Instant.ofEpochMilli(e.time).atZone(zone).toLocalDate(),d->new ArrayList<>()).add(e);
+            String wu=Charts.unit(prefs,"weight"); List<String[]> wr=new ArrayList<>();
+            for (Map.Entry<LocalDate,List<Store.Entry>> m : perDay.entrySet()) {
+                double firstW=cv("weight",m.getValue().get(0).a); List<Store.Entry> prev=perDay.get(m.getKey().minusDays(1));
+                String change=prev==null?"\u2014":String.format(Locale.US,"%+.1f %s",firstW-cv("weight",prev.get(0).a),wu);
+                wr.add(new String[]{DAY.format(m.getKey()),Logic.number(firstW)+" "+wu,change,""+m.getValue().size()});
+            }
+            table(new String[]{"Date","First reading","Change from previous day","Readings that day"},new float[]{110,110,170,125},wr);
+            text("Uses the first weight logged each day. A dash means the previous calendar day has no reading.",small);
         }
 
         List<Store.Entry> glucose=byKind.getOrDefault("glucose",Collections.emptyList());
@@ -161,6 +179,7 @@ final class Report {
     }
 
     private void chart(ChartView v) {
+        v.fixDensity(2.6f);
         int pw=1400, ph=520; float h=ph*(CW/pw);
         ensure(h+6);
         v.measure(android.view.View.MeasureSpec.makeMeasureSpec(pw,android.view.View.MeasureSpec.EXACTLY),android.view.View.MeasureSpec.makeMeasureSpec(ph,android.view.View.MeasureSpec.EXACTLY));
@@ -170,13 +189,13 @@ final class Report {
 
     private String when(long t) { return WHEN.format(Instant.ofEpochMilli(t).atZone(zone)); }
     private String value(Store.Entry e) {
-        String u=Logic.unit(e.kind);
+        String u=Charts.unit(prefs,e.kind);
         if (e.kind.equals("symptoms")) return "\u2014";
-        return Logic.number(e.a)+(e.b==null?"":" / "+Logic.number(e.b))+(u.isEmpty()?"":" "+u);
+        return Logic.number(cv(e.kind,e.a))+(e.b==null?"":" / "+Logic.number(e.b))+(u.isEmpty()?"":" "+u);
     }
 
     private String[] summaryRow(String k, List<Store.Entry> es) {
-        String name=Logic.shortName(k)+" ("+Logic.unit(k)+")";
+        String name=Logic.shortName(k)+" ("+Charts.unit(prefs,k)+")";
         if (es.isEmpty()) return new String[]{name,"0","\u2014","\u2014","\u2014"};
         if (Charts.totals(k)) {
             TreeMap<LocalDate,Double> sums=new TreeMap<>();
@@ -187,10 +206,10 @@ final class Report {
         }
         boolean bp=k.equals("bp");
         double sa=0,sb=0,mna=Double.MAX_VALUE,mxa=-Double.MAX_VALUE,mnb=Double.MAX_VALUE,mxb=-Double.MAX_VALUE; int n=0,nb=0;
-        for (Store.Entry e : es) { n++; sa+=e.a; mna=Math.min(mna,e.a); mxa=Math.max(mxa,e.a); if (e.b!=null) { nb++; sb+=e.b; mnb=Math.min(mnb,e.b); mxb=Math.max(mxb,e.b); } }
+        for (Store.Entry e : es) { double ea=cv(k,e.a); n++; sa+=ea; mna=Math.min(mna,ea); mxa=Math.max(mxa,ea); if (e.b!=null) { nb++; sb+=e.b; mnb=Math.min(mnb,e.b); mxb=Math.max(mxb,e.b); } }
         Store.Entry last=es.get(es.size()-1);
         if (bp && nb>0) return new String[]{name,""+n,Logic.number(last.a)+"/"+(last.b==null?"?":Logic.number(last.b)),Logic.number(sa/n)+"/"+Logic.number(sb/nb),Logic.range(mna,mxa)+" / "+Logic.range(mnb,mxb)};
-        return new String[]{name,""+n,Logic.number(last.a),Logic.number(sa/n),Logic.range(mna,mxa)};
+        return new String[]{name,""+n,Logic.number(cv(k,last.a)),Logic.number(sa/n),Logic.range(mna,mxa)};
     }
 
     private void medication(LocalDate first, LocalDate last) {

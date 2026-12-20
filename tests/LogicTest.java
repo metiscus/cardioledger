@@ -46,6 +46,7 @@ public class LogicTest {
         check(Logic.glucoseTag("Carbs (Lunch) 45 g \u00b7 Before meal").equals("Before meal"));
         check(Logic.glucoseTag("2 hrs Post-meal").equals("After meal"));
         check(Logic.glucoseTag("Meter reading #9 (meter clock)").equals("Untagged"));
+        check(Math.abs(Logic.kgToLb(100)-220.46226218)<1e-8 && Math.abs(Logic.lbToKg(Logic.kgToLb(81.3))-81.3)<1e-9);
         System.out.println("Logic tests passed");
     }
 }
