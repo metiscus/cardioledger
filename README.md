@@ -1,6 +1,10 @@
 # CardioLedger — v0.1.0
 
-A local-first, open-source Android journal for people tracking heart failure and diabetes together. This is an early source prototype, not a validated medical device. No diagnosis, dosing recommendations, automatic clinical alarms, or continuous monitoring are provided. Keep following your care team's instructions and use the prescribed medical devices and reminders independently.
+A local-first, open-source Android journal for people tracking heart failure and diabetes together. This is an early, unvalidated prototype.
+
+> **Not a medical device.** CardioLedger records what you type in and what you download from a glucose meter. It does not diagnose, interpret readings, calculate doses, send reminders or raise alarms, and it can be wrong: a meter sync can miss readings, meter clocks can be off, and entries can be mistyped. Never use it to decide medication or insulin doses, and never wait for it in an emergency. Follow your care team's action plan and use your prescribed devices and reminders independently. Provided "as is", without warranty, under Apache-2.0.
+
+Status: built and used by hand on one Pixel 9a with one Accu-Chek Guide. Only debug builds exist; there is no release signing or store listing yet.
 
 ## Build
 
@@ -48,5 +52,9 @@ The database separates measurements, active medication schedules, and recorded d
 - mySugr CSV export: https://www.mysugr.com/support/en/can-i-import-and-export-data
 - xDrip+ meter compatibility: https://github.com/NightscoutFoundation/xDrip
 - ASSURE official information: https://www.kestramedical.com/patients/assure-system
+
+## Contributing and issues
+
+Issues and pull requests are welcome. Never post real health data (readings, exports, PDF reports, screenshots of your entries) in an issue or pull request; use made-up values.
 
 Licensed under Apache-2.0; see LICENSE.
