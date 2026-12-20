@@ -18,18 +18,34 @@ final class Store extends SQLiteOpenHelper {
         long id,medId,recorded; String day,name,dose,scheduled,status;
         Dose(Cursor c) { id=c.getLong(0); medId=c.getLong(1); day=c.getString(2); name=c.getString(3); dose=c.getString(4); scheduled=c.getString(5); status=c.getString(6); recorded=c.getLong(7); }
     }
-    Store(Context c) { super(c,"ledger.db",null,1); }
+    Store(Context c) { super(c,"ledger.db",null,2); }
     @Override public void onCreate(SQLiteDatabase db) {
-        db.execSQL("CREATE TABLE entries(id INTEGER PRIMARY KEY, time INTEGER NOT NULL, kind TEXT NOT NULL, a REAL NOT NULL, b REAL, note TEXT NOT NULL, source TEXT NOT NULL)");
+        db.execSQL("CREATE TABLE entries(id INTEGER PRIMARY KEY, time INTEGER NOT NULL, kind TEXT NOT NULL, a REAL NOT NULL, b REAL, note TEXT NOT NULL, source TEXT NOT NULL, ext_id TEXT)");
+        db.execSQL("CREATE UNIQUE INDEX entries_ext ON entries(source,ext_id)");
         db.execSQL("CREATE INDEX entries_time ON entries(time)");
         db.execSQL("CREATE INDEX entries_kind_time ON entries(kind,time)");
         db.execSQL("CREATE TABLE meds(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, dose TEXT NOT NULL, time TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1)");
         db.execSQL("CREATE TABLE doses(id INTEGER PRIMARY KEY, med_id INTEGER NOT NULL, day TEXT NOT NULL, name TEXT NOT NULL, dose TEXT NOT NULL, scheduled TEXT NOT NULL, status TEXT NOT NULL, recorded INTEGER NOT NULL, UNIQUE(med_id,day))");
     }
-    @Override public void onUpgrade(SQLiteDatabase db,int oldV,int newV) { throw new IllegalStateException("Migration required"); }
+    @Override public void onUpgrade(SQLiteDatabase db,int oldV,int newV) {
+        if (oldV!=1 || newV!=2) throw new IllegalStateException("Migration required");
+        db.execSQL("ALTER TABLE entries ADD COLUMN ext_id TEXT");
+        db.execSQL("CREATE UNIQUE INDEX entries_ext ON entries(source,ext_id)");
+    }
     void save(long id,long time,String kind,double a,Double b,String note) {
-        ContentValues v=new ContentValues(); v.put("time",time); v.put("kind",kind); v.put("a",a); if(b==null)v.putNull("b");else v.put("b",b); v.put("note",note); v.put("source","manual");
-        if(id==0)getWritableDatabase().insertOrThrow("entries",null,v);else getWritableDatabase().update("entries",v,"id=?",new String[]{""+id});
+        ContentValues v=new ContentValues(); v.put("time",time); v.put("kind",kind); v.put("a",a); if(b==null)v.putNull("b");else v.put("b",b); v.put("note",note);
+        // Edits keep the original source/ext_id so imported readings are not re-imported as duplicates.
+        if(id==0){v.put("source","manual");getWritableDatabase().insertOrThrow("entries",null,v);}else getWritableDatabase().update("entries",v,"id=?",new String[]{""+id});
+    }
+    /** Inserts an imported glucose reading; false if (source,extId) already exists. */
+    boolean saveImported(String source,String extId,long time,double mgdl,String note) {
+        ContentValues v=new ContentValues(); v.put("time",time); v.put("kind","glucose"); v.put("a",mgdl); v.putNull("b"); v.put("note",note); v.put("source",source); v.put("ext_id",extId);
+        SQLiteDatabase db=getWritableDatabase();
+        if (db.insertWithOnConflict("entries",null,v,SQLiteDatabase.CONFLICT_IGNORE)!=-1) return true;
+        // Already imported: refresh the note (e.g. newly available meal context) unless the user has edited it.
+        ContentValues n=new ContentValues(); n.put("note",note);
+        db.update("entries",n,"source=? AND ext_id=? AND note LIKE 'Meter reading #%'",new String[]{source,extId});
+        return false;
     }
     void delete(long id) { getWritableDatabase().delete("entries","id=?",new String[]{""+id}); }
     List<Entry> entries(long start,long end,String kind) {

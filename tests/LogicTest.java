@@ -2,6 +2,7 @@ package org.cardioledger;
 import java.time.*;
 public class LogicTest {
     static void check(boolean v){if(!v)throw new AssertionError();}
+    static byte[] b(int... v){byte[] r=new byte[v.length];for(int i=0;i<v.length;i++)r[i]=(byte)v[i];return r;}
     public static void main(String[] args){
         check(Math.abs(8*Logic.ML_PER_OZ-236.5882365)<1e-6);
         ZoneId z=ZoneId.of("America/New_York");
@@ -10,6 +11,41 @@ public class LogicTest {
         check(Logic.positive(" 12.5 ")==12.5);check(Logic.nonnegative("0")==0);
         for(String s:new String[]{"NaN","Infinity","-1","0",""}){try{Logic.positive(s);throw new AssertionError(s);}catch(IllegalArgumentException expected){}}
         check(Logic.csv("a,\"b").equals("\"a,\"\"b\""));check(Logic.safeCsv("=1+1").equals("\"'=1+1\""));
-        check(Logic.number(250).equals("250")); System.out.println("Logic tests passed");
+        check(Logic.number(250).equals("250"));
+        // Glucose Measurement: kg/L, 110e-5 kg/L = 110 mg/dL, 2026-03-09 07:30:15, seq 5
+        Logic.Glucose g=Logic.glucose(b(0x02,5,0,0xEA,7,3,9,7,0x1E,0x0F,0x6E,0xB0,0x11),z);
+        check(g.seq==5 && g.mgdl==110.0 && g.time==Logic.timestamp(LocalDate.of(2026,3,9),LocalTime.of(7,30,15),z));
+        // time offset -60 min
+        check(Logic.glucose(b(0x03,5,0,0xEA,7,3,9,7,0x1E,0x0F,0xC4,0xFF,0x6E,0xB0,0x11),z).time==g.time-3600000L);
+        // mol/L: 0.0061 mol/L = 6.1 mmol/L = 109.9 mg/dL
+        check(Logic.glucose(b(0x06,6,0,0xEA,7,3,9,7,0x1E,0x0F,0x3D,0xC0,0x11),z).mgdl==109.9);
+        for(int[] bad:new int[][]{
+            {0x02,5,0,0xEA,7,3,9,7,0x1E,0x0F,0xFF,0x07,0x11},      // NaN
+            {0x02,5,0,0xEA,7,13,9,7,0x1E,0x0F,0x6E,0xB0,0x11},     // month 13
+            {0x00,5,0,0xEA,7,3,9,7,0x1E,0x0F},                     // no value
+            {0x02,5,0,0xEA,7,3,9,7,0x1E}}){                        // truncated
+            try{Logic.glucose(b(bad),z);throw new AssertionError("accepted bad record");}catch(IllegalArgumentException expected){}
+        }
+        long now=g.time+1000;
+        check(Logic.plausible(g,now)&&!Logic.plausible(g,g.time-120000)&&!Logic.plausible(new Logic.Glucose(1,0,100,1,1),now));
+        check(g.type==1 && g.location==1 && !g.control());
+        // real Guide records from a log: control solution (type 10 / location 4) vs normal reading
+        Logic.Glucose ctl=Logic.glucose(b(0x0b,5,0,0xEA,7,11,24,16,0,2,0x10,0xFF,0x3F,0xB1,0x4A,0,0),z);
+        check(ctl.mgdl==319.0 && ctl.control());
+        Logic.Glucose real=Logic.glucose(b(0x1b,6,0,0xEA,7,11,24,16,3,29,0x10,0xFF,0xD5,0xB0,0xF8,0,0),z);
+        check(real.mgdl==213.0 && !real.control());
+        // context: fasting, self-tested, no health issues
+        Logic.Context c=Logic.glucoseContext(b(0x06,7,0,3,0x51));
+        check(c.seq==7 && c.text.equals("Fasting \u00b7 self-tested \u00b7 no health issues"));
+        // context: 45 g carbs (SFLOAT 45e-3 kg), lunch, before meal
+        c=Logic.glucoseContext(b(0x03,8,0,2,0x2D,0xD0,1));
+        check(c.text.equals("Carbs (Lunch) 45 g \u00b7 Before meal"));
+        check(Logic.glucoseContext(b(0x00,9,0)).text.isEmpty());
+        try{Logic.glucoseContext(b(0x02,9,0));throw new AssertionError();}catch(IllegalArgumentException expected){}
+        check(Logic.glucoseTag("Meter reading #7 \u00b7 Fasting \u00b7 self-tested (meter clock)").equals("Fasting"));
+        check(Logic.glucoseTag("Carbs (Lunch) 45 g \u00b7 Before meal").equals("Before meal"));
+        check(Logic.glucoseTag("2 hrs Post-meal").equals("After meal"));
+        check(Logic.glucoseTag("Meter reading #9 (meter clock)").equals("Untagged"));
+        System.out.println("Logic tests passed");
     }
 }

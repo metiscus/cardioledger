@@ -5,7 +5,8 @@ A local-first, open-source Android journal for people tracking heart failure and
 ## Build
 
 - Android Studio Meerkat or newer, Android SDK platform 35, JDK 17.
-- Open this directory as an Android Studio project and sync Gradle. If using an external Gradle installation, use Gradle 8.11.1 (`gradle :app:assembleDebug`). A Gradle wrapper is not included.
+- Open this directory as an Android Studio project and sync Gradle, or run `./gradlew :app:assembleDebug` (Gradle wrapper 8.11.1 included). Create `local.properties` with `sdk.dir=/path/to/android-sdk` if Gradle cannot find the SDK.
+- To install on a USB-connected phone with USB debugging on: `./gradlew :app:installDebug`.
 - Android 8.0 (API 26) or later; target API 35.
 - A GitHub Actions workflow installs dependencies, runs logic tests, and builds a debug APK when the repository is pushed to GitHub. It has not been executed in this environment.
 - APK output: `app/build/outputs/apk/debug/app-debug.apk`.
@@ -14,9 +15,13 @@ A local-first, open-source Android journal for people tracking heart failure and
 
 - Today view: weight (lb), blood pressure (mmHg), pulse (bpm), glucose (mg/dL), oxygen saturation (%), fluid and urine (mL, or US fl oz on input), sodium (mg), symptom notes.
 - Latest daily readings with time, calendar-day weight differences at one and seven days when both dates have measurements, cumulative fluid and sodium with optional prescribed limits. Totals represent **logged amounts**, not complete intake by inference.
-- Day navigation, historical measurement editing and deletion, and a 14-day tabular trend view. Missing values stay missing. Multiple readings are stored rather than overwritten; daily trend summaries show the latest reading (totals for fluid/sodium).
+- Day navigation, historical measurement editing and deletion. Missing values stay missing. Multiple readings are stored rather than overwritten.
+- Trends: touch-inspectable charts for each metric over 7, 30 or 90 days. Blood pressure shows systolic and diastolic. Glucose can be filtered by meal context (fasting, before/after meal, bedtime, casual, untagged). Gaps mean no reading, never zero.
+- Optional tracking (Settings): water/fluid, sodium and urine output are off by default and stay off Today, Trends and the report until switched on. Existing entries are kept when hidden.
+- Accu-Chek Guide sync (Settings → Sync meter): read-only download over Bluetooth LE using the standard Glucose Service. Imports glucose values and meal markers when the meter recorded them, ignores control-solution tests, skips duplicates, and uses the meter's own clock (check a few readings against the meter screen). A reading you delete returns on the next sync. Tested on one Guide; other meters are untested.
+- Doctor report (Settings): 30-day PDF with summary table, charts, glucose by context, symptom notes, recorded dose counts and every reading, shared through the Android share sheet or saved to a location you choose. It contains your entries only, with no interpretation. Optional name and date of birth.
 - User-entered recurring daily medication schedule (one row per scheduled time). Mark taken with actual time or explicitly not taken, or remove an incorrect record. Archive old schedules without deleting dose history. No notifications or missed-dose treatment advice. Current prescriptions are not projected into past dates.
-- User-directed CSV export via Android's document picker. App-private SQLite data, no Internet permission, no analytics, no cloud backup. Exported files are sensitive; the app does not encrypt or control the destination. CSV is not yet a restorable backup and does not export settings or active schedule definitions. Uninstalling deletes local app data.
+- User-directed CSV export via Android's document picker. App-private SQLite data, no Internet permission, no analytics, no cloud backup. Exported files and PDF reports are sensitive; the app does not encrypt or control the destination. CSV is not yet a restorable backup and does not export settings or active schedule definitions. Uninstalling deletes local app data.
 
 ## Implementation
 
@@ -26,14 +31,14 @@ The database separates measurements, active medication schedules, and recorded d
 
 ## Tests and limitations
 
-`bash tests/run.sh` runs JVM-only tests for numeric validation, unit conversion, local day boundaries (including daylight saving transitions), CSV escaping and formatting. These passed in the development environment. The Android SDK and Gradle were unavailable there: the Android app has not been compiled, installed or UI-tested. Do not rely on it as your sole health record until tested, and retain an independent medication/monitoring routine. The native UI is deliberately minimal. Historical medication entry and schedule versioning are limited. A full backup/restore path, chart rendering, accessibility review, robust device imports, notification handling and instrumentation tests remain to be built.
+`bash tests/run.sh` runs JVM-only tests for numeric validation, unit conversion, local day boundaries (including daylight saving transitions), CSV escaping and formatting, Bluetooth glucose record and context decoding, and glucose context tagging. The app builds and has been installed and used by hand on one Pixel 9a (Android 16); there are no automated UI or instrumentation tests. Do not rely on it as your sole health record until tested, and retain an independent medication/monitoring routine. The native UI is deliberately minimal. Historical medication entry and schedule versioning are limited. A full backup/restore path, accessibility review, robust device imports, notification handling and instrumentation tests remain to be built.
 
 ## Roadmap
 
 1. Build and install on a real device; test entry/edit/delete, persistence, midnight boundaries, device rotation, CSV, screen sizes, accessibility. Add SQLite instrumentation tests and more unit tests.
-2. Add synchronized charts (7/30/90 days), symptom checklists, clinician-facing summaries, baseline/dry weight, configurable clinician-prescribed thresholds, historical dose correction, optional reminders with notification permission and reboot/timezone handling, and full versioned backup/restore. No medication adjustment automation. Keep explicit timestamps and provenance.
+2. Add symptom checklists, baseline/dry weight, configurable clinician-prescribed thresholds, historical dose correction, optional reminders with notification permission and reboot/timezone handling, and full versioned backup/restore. No medication adjustment automation. Keep explicit timestamps and provenance.
 3. Integrate Health Connect with user-granted read permissions for weight, heart rate, BP, glucose and other supported measurements. Separate adapter from the manual workflow; deduplicate by source record ID and retain origin and measurement time.
-4. Accu-Chek: identify exact model and firmware. Start with user-exported mySugr CSV; validate units and dates, preview rows, preserve source IDs and avoid duplicates. Investigate supported read-only Bluetooth or existing open-source interoperability only after checking meter compatibility and license terms. Do not use this app for insulin decisions.
+4. Glucose meters: direct Bluetooth sync is done for the Accu-Chek Guide (read-only). Remaining: confirm behavior when the meter is also paired to the vendor app, keep deleted readings deleted across syncs, optionally import user-exported mySugr CSV (validate units and dates, preview rows, preserve source IDs, avoid duplicates). Do not use this app for insulin decisions.
 5. Kestra ASSURE: leave the wearable and its official patient app completely unchanged. Request a vendor-supported export/API or a care-team data report. Only import authorized data downstream; never pair with, change, control, intercept or disrupt the live safety-critical device. Use BP cuff/independent pulse source for routine tracking.
 
 ## References
