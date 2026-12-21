@@ -170,10 +170,10 @@ final class Report {
         heading("Medication doses recorded");
         medication(first,today);
 
-        heading("All readings");
+        heading("All journal entries");
         List<String[]> all2=new ArrayList<>();
-        for (Store.Entry e : all) all2.add(new String[]{when(e.time),e.kind.equals("symptoms")?"Symptoms":Logic.shortName(e.kind),value(e),e.source.equals("meter")?"Meter":"Manual",e.note});
-        if (all2.isEmpty()) text("No readings in this period.",body);
+        for (Store.Entry e : all) all2.add(new String[]{when(e.time),Logic.shortName(e.kind),value(e),e.source.equals("meter")?"Meter":"Manual",e.note});
+        if (all2.isEmpty()) text("No entries in this period.",body);
         else table(new String[]{"When","Type","Value","Source","Note"},new float[]{80,85,85,50,215},all2);
         closePage();
     }
@@ -189,8 +189,9 @@ final class Report {
 
     private String when(long t) { return WHEN.format(Instant.ofEpochMilli(t).atZone(zone)); }
     private String value(Store.Entry e) {
-        String u=Charts.unit(prefs,e.kind);
         if (e.kind.equals("symptoms")) return "\u2014";
+        if (e.kind.equals("meal") || e.kind.equals("activity")) return Logic.journalValue(e.kind,e.a);
+        String u=Charts.unit(prefs,e.kind);
         return Logic.number(cv(e.kind,e.a))+(e.b==null?"":" / "+Logic.number(e.b))+(u.isEmpty()?"":" "+u);
     }
 

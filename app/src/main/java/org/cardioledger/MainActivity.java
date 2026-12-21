@@ -1,6 +1,9 @@
 package org.cardioledger;
 
 import android.app.*;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothDevice;
+import android.companion.CompanionDeviceManager;
 import android.os.*;
 import android.content.*;
 import android.graphics.Color;
@@ -20,9 +23,9 @@ public final class MainActivity extends Activity {
     private static final String[] LABELS={"Weight (lb)","Blood pressure (mmHg)","Pulse (bpm)","Fluid (mL)","Glucose (mg/dL)","Sodium (mg)","Oxygen saturation (%)","Urine output (mL)","Symptoms"};
     private final ZoneId zone=ZoneId.systemDefault();
     private Store store; private android.content.SharedPreferences prefs; private LinearLayout root,body; private LocalDate day=LocalDate.now(); private String page="Today";
-    @Override public void onCreate(Bundle b){super.onCreate(b);store=new Store(this);prefs=getSharedPreferences("settings",MODE_PRIVATE); if(b!=null){day=LocalDate.parse(b.getString("day",day.toString()));page=b.getString("page","Today");}render();}
+    @Override public void onCreate(Bundle b){super.onCreate(b);store=new Store(this);prefs=getSharedPreferences("settings",MODE_PRIVATE); if(b!=null){day=LocalDate.parse(b.getString("day",day.toString()));page=b.getString("page","Today");}if(MealReminder.enabled(this))MealReminder.reschedule(this,store);prefs.registerOnSharedPreferenceChangeListener(meterUpdate);render();}
     @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putString("day",day.toString());b.putString("page",page);}
-    @Override protected void onDestroy(){if(meter!=null)meter.close();store.close();super.onDestroy();}
+    @Override protected void onDestroy(){prefs.unregisterOnSharedPreferenceChangeListener(meterUpdate);if(meter!=null)meter.close();store.close();super.onDestroy();}
     int dp(float v){return (int)(v*getResources().getDisplayMetrics().density+.5f);}
     LinearLayout column(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l;}
     LinearLayout row(){LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.HORIZONTAL);return l;}
@@ -41,7 +44,7 @@ public final class MainActivity extends Activity {
     List<Store.Entry> allEntries(LocalDate d,String k){return store.allEntries(start(d),start(d.plusDays(1)),k);}
     /** First non-test weight logged on a day, in pounds, or null. */
     Double dailyWeight(LocalDate d){List<Store.Entry> es=entries(d,"weight");return es.isEmpty()?null:es.get(es.size()-1).a;}
-    String label(String k){if(k.equals("weight"))return "Weight ("+weightUnit()+")";for(int i=0;i<KINDS.length;i++)if(KINDS[i].equals(k))return LABELS[i];return k;}
+    String label(String k){if(k.equals("weight"))return "Weight ("+weightUnit()+")";for(int i=0;i<KINDS.length;i++)if(KINDS[i].equals(k))return LABELS[i];return Logic.shortName(k);}
     String num(double x){return Logic.number(x);}
     String clock(long t){return Instant.ofEpochMilli(t).atZone(zone).format(DateTimeFormatter.ofPattern("HH:mm"));}
     String value(Store.Entry e){if(e.kind.equals("symptoms"))return e.note;return num(e.kind.equals("weight")?wDisp(e.a):e.a)+(e.b==null?"":" / "+num(e.b));}
@@ -63,10 +66,74 @@ public final class MainActivity extends Activity {
         if(symptoms)line(l,"Describe breathlessness, swelling, dizziness, fatigue, trouble lying flat, or other changes. Record absence of symptoms if desired.");
         EditText note=field(l,symptoms?"Symptoms / severity":k.equals("glucose")?"Context (fasting, before/after meal, etc.)":"Context / note (optional)",old==null?"":old.note,false);CheckBox excl=new CheckBox(this);excl.setText("Test reading: leave out of charts, summaries and reports");excl.setChecked(old!=null&&old.excluded);l.addView(excl);
         ScrollView scroll=new ScrollView(this);scroll.addView(l);AlertDialog d=new AlertDialog.Builder(this).setTitle(label(k)).setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();d.setOnShowListener(x->d.getButton(-1).setOnClickListener(v->{try{if(time[0]>System.currentTimeMillis())throw new IllegalArgumentException("Measurement cannot be in the future");double val=symptoms?0:(k.equals("sodium")||k.equals("urine")?Logic.nonnegative(input(a)):Logic.positive(input(a)));Double second=bp?Logic.positive(input(b)):null;if(liquid&&units.getSelectedItemPosition()==1)val*=Logic.ML_PER_OZ;if(k.equals("weight")&&kg())val=Logic.kgToLb(val);if(!Double.isFinite(val))throw new IllegalArgumentException("Invalid amount");if(k.equals("spo2")&&val>100)throw new IllegalArgumentException("Oxygen saturation cannot exceed 100%");if(symptoms&&input(note).isEmpty())throw new IllegalArgumentException("Enter a symptom note");store.save(old==null?0:old.id,time[0],k,val,second,input(note),excl.isChecked());d.dismiss();render();}catch(IllegalArgumentException ex){toast("Check entry: "+ex.getMessage());}}));d.show();}
-    void history(){dayBar();LinearLayout l=card();title(l,"Measurements");List<Store.Entry> es=allEntries(day,null);if(es.isEmpty())line(l,"No entries for this date.");for(Store.Entry e:es){line(l,clock(e.time)+" · "+label(e.kind)+" · "+value(e)+(e.excluded?" (test: left out of charts and reports)":"")+(e.note.isEmpty()||e.kind.equals("symptoms")?"":"\n"+e.note));split(l,"Edit",()->editEntry(e.kind,e,null),"Delete",()->new AlertDialog.Builder(this).setTitle("Delete this measurement?").setNegativeButton("Cancel",null).setPositiveButton("Delete",(d,w)->{store.delete(e.id);render();}).show());}medication();}
+    private void editJournal(String kind, Store.Entry old) {
+        boolean meal=kind.equals("meal");
+        LinearLayout l=dialogBody();
+        long now=System.currentTimeMillis();
+        LocalTime localNow=Instant.ofEpochMilli(now).atZone(zone).toLocalTime();
+        long[] time={old!=null?old.time:day.equals(LocalDate.now(zone))?now:Logic.timestamp(day,localNow,zone)};
+        TextView timeLabel=text("Time: "+clock(time[0]),15,INK);
+        l.addView(timeLabel);
+        addButton(l,"Change time",()->{
+            LocalTime current=Instant.ofEpochMilli(time[0]).atZone(zone).toLocalTime();
+            new TimePickerDialog(this,(v,h,m)->{
+                time[0]=Logic.timestamp(day,LocalTime.of(h,m),zone);
+                timeLabel.setText("Time: "+clock(time[0]));
+            },current.getHour(),current.getMinute(),true).show();
+        });
+        Spinner carbs;
+        EditText duration;
+        if (meal) {
+            line(l,"Carb level (optional)");
+            carbs=new Spinner(this);
+            carbs.setContentDescription("Carb level");
+            carbs.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_spinner_dropdown_item,Logic.CARB_LEVELS));
+            carbs.setSelection(old==null?0:(int)old.a);
+            l.addView(carbs);
+            duration=null;
+        } else {
+            carbs=null;
+            duration=field(l,"Duration (minutes, optional)",old==null||old.a==0?"":Double.toString(old.a),true);
+        }
+        EditText note=field(l,meal?"Meal note (optional)":"Activity (e.g. walk)",old==null?"":old.note,false);
+        ScrollView scroll=new ScrollView(this);
+        scroll.addView(l);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(label(kind)).setView(scroll)
+                .setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();
+        dialog.setOnShowListener(x->dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener(v->{
+            String description=input(note);
+            try {
+                if(time[0]>System.currentTimeMillis())throw new IllegalArgumentException("Time cannot be in the future");
+                if(!meal&&description.isEmpty())throw new IllegalArgumentException("Enter an activity");
+                double amount=meal?carbs.getSelectedItemPosition():input(duration).isEmpty()?0:Logic.positive(input(duration));
+                long id=store.save(old==null?0:old.id,time[0],kind,amount,null,description,false);
+                if(meal&&(old==null||old.time!=time[0]))MealReminder.update(this,id,time[0]);
+                dialog.dismiss();
+                render();
+            }catch(IllegalArgumentException e){toast("Check entry: "+e.getMessage());}
+        }));
+        dialog.show();
+    }
+    private boolean isJournal(Store.Entry e){return e.kind.equals("meal")||e.kind.equals("activity");}
+    private void showEntry(LinearLayout l, Store.Entry e) {
+        boolean journal=isJournal(e);
+        line(l,clock(e.time)+" · "+label(e.kind)+" · "+(journal?Logic.journalValue(e.kind,e.a):value(e))
+                +(e.excluded?" (test: left out of charts and reports)":"")
+                +(e.note.isEmpty()||e.kind.equals("symptoms")?"":"\n"+e.note));
+        split(l,"Edit",()->{if(journal)editJournal(e.kind,e);else editEntry(e.kind,e,null);},
+                "Delete",()->new AlertDialog.Builder(this).setTitle("Delete this entry?")
+                        .setNegativeButton("Cancel",null).setPositiveButton("Delete",(d,w)->{
+                            store.delete(e.id);
+                            if(e.kind.equals("meal"))MealReminder.cancel(this,e.id);
+                            render();
+                        }).show());
+    }
+    void history(){dayBar();LinearLayout l=card();title(l,"Journal entries");List<Store.Entry> es=allEntries(day,null);if(es.isEmpty())line(l,"No entries for this date.");for(Store.Entry e:es)showEntry(l,e);medication();}
     void addMed(){LinearLayout l=dialogBody();EditText n=field(l,"Medication name","",false),dose=field(l,"Prescribed dose (include units)","",false);final LocalTime[] time={LocalTime.of(8,0)};TextView t=text("Scheduled: 08:00",15,INK);l.addView(t);addButton(l,"Choose time",()->new TimePickerDialog(this,(v,h,m)->{time[0]=LocalTime.of(h,m);t.setText("Scheduled: "+time[0]);},time[0].getHour(),time[0].getMinute(),true).show());AlertDialog d=new AlertDialog.Builder(this).setTitle("Daily dose schedule").setView(l).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();d.setOnShowListener(x->d.getButton(-1).setOnClickListener(v->{if(input(n).isEmpty()||input(dose).isEmpty()){toast("Enter medication name and prescribed dose");return;}store.addMed(input(n),input(dose),time[0].toString());d.dismiss();render();}));d.show();}
     String stamp(long t){return Instant.ofEpochMilli(t).atZone(zone).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);}
-    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);if(req==REPORT){saveReport(result,data);return;}if(req!=EXPORT||result!=RESULT_OK||data==null||data.getData()==null)return;try(OutputStream out=getContentResolver().openOutputStream(data.getData());Writer w=new OutputStreamWriter(Objects.requireNonNull(out),StandardCharsets.UTF_8)){w.write("type,timestamp,local_day,value,secondary,note,source,medication,dose,scheduled,status,excluded\n");for(Store.Entry e:store.allEntries(Long.MIN_VALUE,Long.MAX_VALUE,null)){w.write(Logic.csv(e.kind)+","+Logic.csv(stamp(e.time))+","+Logic.csv(Instant.ofEpochMilli(e.time).atZone(zone).toLocalDate().toString())+","+(e.kind.equals("symptoms")?"":Double.toString(e.a))+","+(e.b==null?"":e.b)+","+Logic.safeCsv(e.note)+","+Logic.csv(e.source)+",,,,"+(e.excluded?"yes":"")+"\n");}for(Store.Dose d:store.doses(null)){w.write("medication,"+Logic.csv(stamp(d.recorded))+","+Logic.csv(d.day)+",,,,manual,"+Logic.safeCsv(d.name)+","+Logic.safeCsv(d.dose)+","+Logic.csv(d.scheduled)+","+Logic.csv(d.status)+",\n");}w.flush();toast("CSV exported");}catch(Exception e){toast("Export failed: "+e.getMessage());}}
+    @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);
+        if(req==ASSOCIATE_METER){finishMeterSetup(result);return;}
+        if(req==REPORT){saveReport(result,data);return;}if(req!=EXPORT||result!=RESULT_OK||data==null||data.getData()==null)return;try(OutputStream out=getContentResolver().openOutputStream(data.getData());Writer w=new OutputStreamWriter(Objects.requireNonNull(out),StandardCharsets.UTF_8)){w.write("type,timestamp,local_day,value,secondary,note,source,medication,dose,scheduled,status,excluded\n");for(Store.Entry e:store.allEntries(Long.MIN_VALUE,Long.MAX_VALUE,null)){w.write(Logic.csv(e.kind)+","+Logic.csv(stamp(e.time))+","+Logic.csv(Instant.ofEpochMilli(e.time).atZone(zone).toLocalDate().toString())+","+Logic.csvValue(e.kind,e.a)+","+(e.b==null?"":e.b)+","+Logic.safeCsv(e.note)+","+Logic.csv(e.source)+",,,,"+(e.excluded?"yes":"")+"\n");}for(Store.Dose d:store.doses(null)){w.write("medication,"+Logic.csv(stamp(d.recorded))+","+Logic.csv(d.day)+",,,,manual,"+Logic.safeCsv(d.name)+","+Logic.safeCsv(d.dose)+","+Logic.csv(d.scheduled)+","+Logic.csv(d.status)+",\n");}w.flush();toast("CSV exported");}catch(Exception e){toast("Export failed: "+e.getMessage());}}
     // ---- layout, charts, optional tracking ----
     boolean tracked(String k){return Charts.tracked(prefs,k);}
     android.graphics.drawable.Drawable ripple(int fill,int radius){android.graphics.drawable.GradientDrawable g=new android.graphics.drawable.GradientDrawable();g.setColor(fill);g.setCornerRadius(radius);return new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x22000000),g,null);}
@@ -133,7 +200,14 @@ public final class MainActivity extends Activity {
         final View s=sel;if(s!=null)hs.post(()->hs.scrollTo(Math.max(0,s.getLeft()-dp(48)),0));
         LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,-2);hp.bottomMargin=dp(8);parent.addView(hs,hp);}
 
-    void today(){dayBar();LinearLayout l=card();title(l,"Daily measurements");
+    void today(){dayBar();
+        LinearLayout journal=card();title(journal,"Meals & activity");
+        split(journal,"Log meal",()->editJournal("meal",null),"Log activity",()->editJournal("activity",null));
+        List<Store.Entry> logs=entries(day,"meal");
+        logs.addAll(entries(day,"activity"));
+        logs.sort(Comparator.comparingLong((Store.Entry e)->e.time).thenComparingLong(e->e.id).reversed());
+        for(Store.Entry e:logs)showEntry(journal,e);
+        LinearLayout l=card();title(l,"Daily measurements");
         for(String k:new String[]{"weight","bp","pulse","glucose","spo2"})metricBlock(l,k);
         Double curW=dailyWeight(day);
         if(curW!=null){for(int n:new int[]{1,7}){Double oldW=dailyWeight(day.minusDays(n));line(l,(n==1?"Weight vs yesterday: ":"Weight vs 7 days ago: ")+(oldW==null?"no comparison":String.format(Locale.US,"%+.1f %s",wDisp(curW)-wDisp(oldW),weightUnit())));}line(l,"Compares the first weight logged each day.");}
@@ -166,7 +240,7 @@ public final class MainActivity extends Activity {
     private static final int REPORT=12, REPORT_DAYS=30;
     private EditText reportName,reportDob;
     void reportCard(){LinearLayout l=card();title(l,"Report for your doctor");
-        line(l,"A PDF of the last "+REPORT_DAYS+" days: summary, charts, glucose by meal context, symptoms, recorded doses and every reading. It lists your entries only, with no interpretation. Name and date of birth are optional.");
+        line(l,"A PDF of the last "+REPORT_DAYS+" days: summary, charts, glucose by meal context, symptoms, recorded doses and journal entries. It lists your entries only, with no interpretation. Name and date of birth are optional.");
         reportName=field(l,"Name (optional)",prefs.getString("pt_name",""),false);reportDob=field(l,"Date of birth (optional)",prefs.getString("pt_dob",""),false);
         addButton(l,"Share PDF (email, messages\u2026)",this::shareReport);addButton(l,"Save PDF to device\u2026",this::createReport);
         line(l,"A report contains private health information. Email and messaging apps may not encrypt it, and CardioLedger cannot control where it goes after you share it.");}
@@ -181,7 +255,32 @@ public final class MainActivity extends Activity {
             Intent s=new Intent(Intent.ACTION_SEND);s.setType("application/pdf");s.putExtra(Intent.EXTRA_STREAM,u);s.putExtra(Intent.EXTRA_SUBJECT,"CardioLedger report, last "+REPORT_DAYS+" days");s.setClipData(ClipData.newRawUri("",u));s.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
             startActivity(Intent.createChooser(s,"Share report"));}catch(Exception e){toast("Report failed: "+e.getMessage());}}
 
+    private static final int REMINDER_PERMISSION=13;
+    private void setMealReminders(boolean on) {
+        prefs.edit().putBoolean(MealReminder.ENABLED,on).apply();
+        MealReminder.reschedule(this,store);
+        render();
+    }
+    private void reminderSettings() {
+        LinearLayout l=card();title(l,"Post-meal glucose reminders");
+        line(l,"Reminds you about 2 hours after a logged meal, only from 8:00 AM to 9:00 PM local time. Android may delay delivery. Not an alarm or a substitute for your usual monitoring routine.");
+        Switch sw=new Switch(this);
+        sw.setText("Remind me after meals");
+        sw.setChecked(MealReminder.enabled(this));
+        sw.setOnCheckedChangeListener((b,on)->{
+            if(on&&Build.VERSION.SDK_INT>=33&&checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED){
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},REMINDER_PERMISSION);
+            }else setMealReminders(on);
+        });
+        l.addView(sw);
+        if(!MealReminder.notificationsAllowed(this)){
+            line(l,"Notifications are currently blocked.");
+            addButton(l,"Android notification settings",()->startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName())));
+        }
+    }
     void settings(){
+        reminderSettings();
         LinearLayout u=card();title(u,"Units");line(u,"Weight is stored in pounds and shown in the unit you choose. CSV exports always use pounds.");
         chips(u,new String[]{"Pounds (lb)","Kilograms (kg)"},kg()?1:0,i->{prefs.edit().putString("weight_unit",i==1?"kg":"lb").apply();render();});
         LinearLayout l=card();title(l,"Optional tracking");line(l,"Turn on only what your care team asked you to track. Hidden items stay off Today and Trends; anything already logged is kept.");
@@ -194,36 +293,100 @@ public final class MainActivity extends Activity {
                 if(fl!=null){double f=input(fl).isEmpty()?0:Logic.positive(input(fl));if(f>Float.MAX_VALUE)throw new IllegalArgumentException("Invalid limit");ed.putFloat("fluid",(float)f);}
                 if(so!=null){double s=input(so).isEmpty()?0:Logic.positive(input(so));if(s>Float.MAX_VALUE)throw new IllegalArgumentException("Invalid limit");ed.putFloat("sodium",(float)s);}
                 ed.apply();toast("Limits saved");render();}catch(IllegalArgumentException x){toast("Check limits");}});}
-        l=card();title(l,"Medication schedule");line(l,"Add one schedule per daily dose time. Archive old schedules and add new ones when prescriptions change. Reminders are not implemented in this version.");
+        l=card();title(l,"Medication schedule");line(l,"Add one schedule per daily dose time. Archive old schedules and add new ones when prescriptions change. No dose reminders.");
         for(Store.Med m:store.meds()){line(l,m.time+" \u00b7 "+m.name+" \u00b7 "+m.dose);addButton(l,"Archive schedule",()->new AlertDialog.Builder(this).setTitle("Archive "+m.name+"?").setMessage("Past recorded doses are retained.").setNegativeButton("Cancel",null).setPositiveButton("Archive",(d,w)->{store.archive(m.id);render();}).show());}
         addButton(l,"Add daily dose schedule",this::addMed);
         l=card();title(l,"Data and privacy");line(l,"Stored on this device. No network permission, cloud sync or analytics. CSV exports contain private health information and are not restorable backups.");
         addButton(l,"Export all recorded data (CSV)",()->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("text/csv");i.putExtra(Intent.EXTRA_TITLE,"cardioledger-"+LocalDate.now(zone)+".csv");startActivityForResult(i,EXPORT);});}
-    private static final int BT=11;
+    private static final int BT=11, ASSOCIATE_METER=14;
     private MeterSync meter;
+    private TextView autoStatus;
+    private boolean associationPending;
+    private final SharedPreferences.OnSharedPreferenceChangeListener meterUpdate=(p,k)->{
+        if(!MeterAutoSync.ATTEMPT_TIME.equals(k))return;
+        if(page.equals("Settings")){
+            if(autoStatus!=null)autoStatus.setText(automaticMeterStatus());
+        }else render();
+    };
     void meterCard(){LinearLayout l=card();title(l,"Blood glucose meter");
         line(l,"Downloads stored results from an Accu-Chek Guide over Bluetooth (read-only). Readings use the meter's own clock; check a few against the meter screen. Meal markers (fasting, before/after meal) are imported when the meter recorded them. Control-solution tests are ignored. A reading you delete will come back on the next sync.");
-        addButton(l,"Sync meter",this::syncMeter);}
+        addButton(l,"Sync meter",this::syncMeter);
+        autoStatus=null;
+        if(!MeterAutoSync.supported(this))return;
+        String address=prefs.getString(MeterAutoSync.METER,null);
+        autoStatus=text(automaticMeterStatus(),15,MUTED);l.addView(autoStatus);
+        if(address!=null){
+            addButton(l,"Turn off automatic sync",()->{MeterAutoSync.disable(this,address);render();});
+        }else if(prefs.contains(MeterAutoSync.LAST_MANUAL_METER)){
+            addButton(l,"Enable automatic sync",this::setUpAutomaticMeter);
+        }
+    }
+    private String automaticMeterStatus(){
+        String address=prefs.getString(MeterAutoSync.METER,null);
+        if(address==null)return prefs.contains(MeterAutoSync.LAST_MANUAL_METER)
+                ?"Automatic sync is off."
+                :"Automatic sync is off. Sync your meter once to set it up.";
+        if(!MeterAutoSync.associated(getSystemService(CompanionDeviceManager.class),address))
+            return "Automatic sync needs setup again. Turn it off here, then enable it again.";
+        if(checkSelfPermission(android.Manifest.permission.BLUETOOTH_CONNECT)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
+            return "Automatic sync needs Nearby devices permission. Use Sync meter to grant it again.";
+        long last=prefs.getLong(MeterAutoSync.ATTEMPT_TIME,0);
+        if(last==0)return "Automatic sync is on. Waiting for Android to detect your meter.";
+        String at=Instant.ofEpochMilli(last).atZone(ZoneId.systemDefault()).format(DateTimeFormatter.ofPattern("MMM d, HH:mm"));
+        return "Automatic sync is on.\nLast automatic attempt: "+at+"\n"+prefs.getString(MeterAutoSync.ATTEMPT_RESULT,"");
+    }
+    private void setUpAutomaticMeter(){
+        if(associationPending)return;
+        String address=prefs.getString(MeterAutoSync.LAST_MANUAL_METER,null);
+        if(MeterAutoSync.bondedMeter(this,address)==null){
+            toast("Turn on Bluetooth and sync the paired meter first.");
+            return;
+        }
+        CompanionDeviceManager manager=getSystemService(CompanionDeviceManager.class);
+        if(MeterAutoSync.associated(manager,address)){finishMeterSetup(RESULT_OK);return;}
+        associationPending=true;
+        toast("Wake the meter and approve Android's request to connect.");
+        manager.associate(MeterAutoSync.request(address),new CompanionDeviceManager.Callback(){
+            @Override public void onDeviceFound(IntentSender chooser){
+                if(isDestroyed())return;
+                try{startIntentSenderForResult(chooser,ASSOCIATE_METER,null,0,0,0);}
+                catch(IntentSender.SendIntentException e){onFailure("Could not open the Android device chooser.");}
+            }
+            @Override public void onFailure(CharSequence error){
+                associationPending=false;
+                if(!isDestroyed())toast("Could not set up automatic sync: "+error);
+            }
+        },null);
+    }
+    private void finishMeterSetup(int result){
+        associationPending=false;
+        if(result!=RESULT_OK)return;
+        String address=prefs.getString(MeterAutoSync.LAST_MANUAL_METER,null);
+        if(address==null||!MeterAutoSync.enable(this,address)){
+            toast("Android didn't associate the meter. Try enabling automatic sync again.");
+            return;
+        }
+        render();
+    }
     void syncMeter(){
         String[] want=Build.VERSION.SDK_INT>=31?new String[]{android.Manifest.permission.BLUETOOTH_SCAN,android.Manifest.permission.BLUETOOTH_CONNECT}:new String[]{android.Manifest.permission.ACCESS_FINE_LOCATION};
         List<String> missing=new ArrayList<>();for(String p:want)if(checkSelfPermission(p)!=android.content.pm.PackageManager.PERMISSION_GRANTED)missing.add(p);
         if(!missing.isEmpty()){requestPermissions(missing.toArray(new String[0]),BT);return;}
         meterDialog();}
-    @Override public void onRequestPermissionsResult(int req,String[] perms,int[] res){super.onRequestPermissionsResult(req,perms,res);if(req!=BT)return;for(int r:res)if(r!=android.content.pm.PackageManager.PERMISSION_GRANTED){toast("Bluetooth permission is needed to sync the meter");return;}meterDialog();}
+    @Override public void onRequestPermissionsResult(int req,String[] perms,int[] res){super.onRequestPermissionsResult(req,perms,res);
+        if(req==REMINDER_PERMISSION){setMealReminders(res.length>0&&res[0]==android.content.pm.PackageManager.PERMISSION_GRANTED);return;}
+        if(req!=BT)return;for(int r:res)if(r!=android.content.pm.PackageManager.PERMISSION_GRANTED){toast("Bluetooth permission is needed to sync the meter");return;}meterDialog();}
     void meterDialog(){
-        android.bluetooth.BluetoothAdapter ad=getSystemService(android.bluetooth.BluetoothManager.class).getAdapter();
+        BluetoothAdapter ad=MeterAutoSync.adapter(this);
         if(ad==null||!ad.isEnabled()){toast("Turn Bluetooth on first");return;}
         LinearLayout list=dialogBody();TextView status=text("",15,INK);list.addView(status);Set<String> seen=new HashSet<>();
         meter=new MeterSync(this,ad,zone,new MeterSync.Listener(){
-            @android.annotation.SuppressLint("MissingPermission") public void found(android.bluetooth.BluetoothDevice d){if(!seen.add(d.getAddress()))return;String n=d.getName()==null?d.getAddress():d.getName();list.addView(button("Use "+n,()->meter.connect(d)));}
+            @android.annotation.SuppressLint("MissingPermission") public void found(BluetoothDevice d){if(!seen.add(d.getAddress()))return;String n=d.getName()==null?d.getAddress():d.getName();list.addView(button("Use "+n,()->meter.connect(d,true)));}
             public void status(String s){status.setText(s);}
             public void finished(List<Logic.Glucose> rs,int unreadable,String error){
-                int added=0,dup=0,implausible=0,control=0,fixed=0;long now=System.currentTimeMillis();
-                for(Logic.Glucose g:rs){if(g.control()){control++;if(store.excludeImported("meter",g.seq+"@"+g.time))fixed++;continue;}if(!Logic.plausible(g,now)){implausible++;continue;}
-                    String note="Meter reading #"+g.seq+(g.context.isEmpty()?"":" \u00b7 "+g.context)+" (meter clock)";
-                    if(store.saveImported("meter",g.seq+"@"+g.time,g.time,g.mgdl,note))added++;else dup++;}
-                String s=(error==null?"Done. ":error+"\n")+added+" new, "+dup+" already saved"+(control>0?", "+control+" control-solution tests ignored"+(fixed>0?" ("+fixed+" saved by an earlier version, now left out of charts and reports)":""):"")+(implausible+unreadable>0?", "+(implausible+unreadable)+" skipped (unreadable or implausible time)":"")+".";
-                status.setText(s);render();}});
+               status.setText(store.importMeter(rs,unreadable,error,System.currentTimeMillis()));
+               if(error==null&&MeterAutoSync.supported(MainActivity.this))prefs.edit().putString(MeterAutoSync.LAST_MANUAL_METER,meter.address()).apply();
+               render();}});
         ScrollView sv=new ScrollView(this);sv.addView(list);
         new AlertDialog.Builder(this).setTitle("Sync glucose meter").setView(sv).setNegativeButton("Close",null).setOnDismissListener(x->{meter.close();meter=null;}).show();
         meter.startScan();}

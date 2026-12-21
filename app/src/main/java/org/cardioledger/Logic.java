@@ -11,6 +11,42 @@ final class Logic {
     static double kgToLb(double kg) { return kg*LB_PER_KG; }
     static final long EARLIEST_PLAUSIBLE = 1420070400000L; // 2015-01-01 UTC
 
+    static final String[] CARB_LEVELS = {"Not specified", "Low", "Medium", "High"};
+    private static final long TWO_HOURS = Duration.ofHours(2).toMillis();
+    private static final long REMINDER_GRACE = Duration.ofHours(1).toMillis();
+    static final long REMINDER_LOOKBACK = TWO_HOURS + REMINDER_GRACE;
+
+    static long mealReminderDue(long mealTime) { return mealTime + TWO_HOURS; }
+
+    private static boolean daytime(long time, ZoneId zone) {
+        int hour = Instant.ofEpochMilli(time).atZone(zone).getHour();
+        return hour >= 8 && hour < 21;
+    }
+
+    static boolean scheduleMealReminder(long mealTime, long now, ZoneId zone) {
+        long due = mealReminderDue(mealTime);
+        return due > now && daytime(due, zone);
+    }
+
+    static boolean deliverMealReminder(long mealTime, long now, ZoneId zone) {
+        long due = mealReminderDue(mealTime);
+        return now >= due && now - due < REMINDER_GRACE && daytime(due, zone) && daytime(now, zone);
+    }
+
+    static String journalValue(String kind, double amount) {
+        if (kind.equals("meal")) return amount == 0 ? "Carbs not specified" : CARB_LEVELS[(int)amount] + " carbs";
+        return amount == 0 ? "Duration not specified" : number(amount) + " min";
+    }
+
+    static String csvValue(String kind, double amount) {
+        switch (kind) {
+            case "symptoms": return "";
+            case "meal": return amount == 0 ? "" : CARB_LEVELS[(int)amount];
+            case "activity": if (amount == 0) return ""; break;
+        }
+        return Double.toString(amount);
+    }
+
     static final class Glucose {
         final int seq, type, location; final long time; final double mgdl; String context="";
         Glucose(int seq, long time, double mgdl, int type, int location) { this.seq=seq; this.time=time; this.mgdl=mgdl; this.type=type; this.location=location; }
@@ -88,6 +124,7 @@ final class Logic {
         switch (k) {
             case "weight": return "Weight"; case "bp": return "Blood pressure"; case "pulse": return "Pulse"; case "glucose": return "Glucose";
             case "spo2": return "SpO\u2082"; case "fluid": return "Water"; case "sodium": return "Sodium"; case "urine": return "Urine";
+            case "meal": return "Meal"; case "activity": return "Activity"; case "symptoms": return "Symptoms";
             default: return k;
         }
     }

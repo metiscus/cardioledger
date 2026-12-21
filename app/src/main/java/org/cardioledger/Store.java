@@ -35,11 +35,39 @@ final class Store extends SQLiteOpenHelper {
         }
         if (oldV<3) db.execSQL("ALTER TABLE entries ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0");
     }
-    void save(long id,long time,String kind,double a,Double b,String note,boolean excluded) {
+    long save(long id,long time,String kind,double a,Double b,String note,boolean excluded) {
         ContentValues v=new ContentValues(); v.put("time",time); v.put("kind",kind); v.put("a",a); if(b==null)v.putNull("b");else v.put("b",b); v.put("note",note); v.put("excluded",excluded?1:0);
         // Edits keep the original source/ext_id so imported readings are not re-imported as duplicates.
-        if(id==0){v.put("source","manual");getWritableDatabase().insertOrThrow("entries",null,v);}else getWritableDatabase().update("entries",v,"id=?",new String[]{""+id});
+        if(id==0){v.put("source","manual");return getWritableDatabase().insertOrThrow("entries",null,v);}
+        getWritableDatabase().update("entries",v,"id=?",new String[]{""+id});
+        return id;
     }
+    String importMeter(List<Logic.Glucose> readings,int unreadable,String error,long now) {
+        int added=0,duplicates=0,control=0,excluded=0,skipped=unreadable;
+        if (!readings.isEmpty()) {
+            SQLiteDatabase db=getWritableDatabase();
+            db.beginTransaction();
+            try {
+                for (Logic.Glucose g:readings) {
+                    String key=g.seq+"@"+g.time;
+                    if (g.control()) {
+                        control++;
+                        if (excludeImported("meter",key)) excluded++;
+                    } else if (!Logic.plausible(g,now)) {
+                        skipped++;
+                    } else {
+                        String note="Meter reading #"+g.seq+(g.context.isEmpty()?"":" · "+g.context)+" (meter clock)";
+                        if (saveImported("meter",key,g.time,g.mgdl,note)) added++; else duplicates++;
+                    }
+                }
+                db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
+        }
+        return (error==null?"Done. ":error+"\n")+added+" new, "+duplicates+" already saved"
+                +(control>0?", "+control+" control-solution tests ignored"+(excluded>0?" ("+excluded+" previously saved, now excluded)":""):"")
+                +(skipped>0?", "+skipped+" skipped (unreadable or implausible time)":"")+".";
+    }
+
     /** Inserts an imported glucose reading; false if (source,extId) already exists. */
     boolean saveImported(String source,String extId,long time,double mgdl,String note) {
         ContentValues v=new ContentValues(); v.put("time",time); v.put("kind","glucose"); v.put("a",mgdl); v.putNull("b"); v.put("note",note); v.put("source",source); v.put("ext_id",extId);
@@ -51,6 +79,11 @@ final class Store extends SQLiteOpenHelper {
         return false;
     }
     void delete(long id) { getWritableDatabase().delete("entries","id=?",new String[]{""+id}); }
+    Long mealTime(long id) {
+        try(Cursor c=getReadableDatabase().rawQuery("SELECT time FROM entries WHERE id=? AND kind='meal'",new String[]{""+id})) {
+            return c.moveToFirst()?c.getLong(0):null;
+        }
+    }
     /** Entries for charts, summaries and reports: readings marked as test are left out. */
     List<Entry> entries(long start,long end,String kind) { return query(start,end,kind,false); }
     /** Every entry, including readings marked as test. */

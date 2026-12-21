@@ -12,6 +12,29 @@ public class LogicTest {
         for(String s:new String[]{"NaN","Infinity","-1","0",""}){try{Logic.positive(s);throw new AssertionError(s);}catch(IllegalArgumentException expected){}}
         check(Logic.csv("a,\"b").equals("\"a,\"\"b\""));check(Logic.safeCsv("=1+1").equals("\"'=1+1\""));
         check(Logic.number(250).equals("250"));
+        check(Logic.csvValue("meal",0).isEmpty() && Logic.csvValue("meal",2).equals("Medium"));
+        check(Logic.csvValue("activity",0).isEmpty() && Logic.csvValue("activity",25).equals("25.0"));
+        check(Logic.csvValue("sodium",0).equals("0.0"));
+        check(Logic.journalValue("meal",3).equals("High carbs"));
+        check(Logic.journalValue("activity",25).equals("25 min"));
+        LocalDate journalDay=LocalDate.of(2026,12,21);
+        long breakfast=Logic.timestamp(journalDay,LocalTime.of(6,0),z);
+        long due=Logic.timestamp(journalDay,LocalTime.of(8,0),z);
+        check(Logic.mealReminderDue(breakfast)==due);
+        check(Logic.scheduleMealReminder(breakfast,breakfast,z));
+        check(!Logic.scheduleMealReminder(breakfast-1,breakfast,z)); // due just before daytime
+        check(!Logic.scheduleMealReminder(breakfast,due,z)); // a backdated meal already due
+        check(!Logic.scheduleMealReminder(breakfast,breakfast,ZoneOffset.ofHours(13))); // due overnight after travel
+        check(!Logic.scheduleMealReminder(Logic.timestamp(journalDay,LocalTime.of(19,0),z),breakfast,z));
+        check(Logic.scheduleMealReminder(Logic.timestamp(journalDay,LocalTime.of(18,59),z),breakfast,z));
+        check(!Logic.deliverMealReminder(breakfast,due-1,z));
+        check(Logic.deliverMealReminder(breakfast,due,z));
+        check(Logic.deliverMealReminder(breakfast,due+3599999,z));
+        check(!Logic.deliverMealReminder(breakfast,due+3600000,z));
+        long dinner=Logic.timestamp(journalDay,LocalTime.of(18,59),z);
+        check(!Logic.deliverMealReminder(dinner,Logic.mealReminderDue(dinner)+60000,z)); // OS delayed past cutoff
+        long springMeal=Logic.timestamp(LocalDate.of(2026,3,8),LocalTime.of(1,30),z);
+        check(Instant.ofEpochMilli(Logic.mealReminderDue(springMeal)).atZone(z).toLocalTime().equals(LocalTime.of(4,30)));
         // Glucose Measurement: kg/L, 110e-5 kg/L = 110 mg/dL, 2026-03-09 07:30:15, seq 5
         Logic.Glucose g=Logic.glucose(b(0x02,5,0,0xEA,7,3,9,7,0x1E,0x0F,0x6E,0xB0,0x11),z);
         check(g.seq==5 && g.mgdl==110.0 && g.time==Logic.timestamp(LocalDate.of(2026,3,9),LocalTime.of(7,30,15),z));
