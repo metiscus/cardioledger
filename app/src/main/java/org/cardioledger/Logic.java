@@ -9,6 +9,14 @@ final class Logic {
     static final double LB_PER_KG = 2.2046226218;
     static double lbToKg(double lb) { return lb/LB_PER_KG; }
     static double kgToLb(double kg) { return kg*LB_PER_KG; }
+    static double gramsToLb(double g) { return g/1000.0*LB_PER_KG; }
+    static double lbToGrams(double lb) { return lb/LB_PER_KG*1000.0; }
+    static double mmolToMgdl(double mmol) { return Math.round(mmol*MGDL_PER_MMOL*10)/10.0; }
+    static double mgdlToMmol(double mgdl) { return mgdl/MGDL_PER_MMOL; }
+    static double litersToMl(double l) { return l*1000.0; }
+    static double mlToLiters(double ml) { return ml/1000.0; }
+    static double gramsToMg(double g) { return g*1000.0; }
+    static double mgToGrams(double mg) { return mg/1000.0; }
     static final long EARLIEST_PLAUSIBLE = 1420070400000L; // 2015-01-01 UTC
 
     static final String[] CARB_LEVELS = {"Not specified", "Low", "Medium", "High"};
@@ -116,7 +124,78 @@ final class Logic {
         int tl=d[p+2]&0xff;
         return new Glucose(seq, t.atZone(z).toInstant().toEpochMilli(), Math.round(mg*10)/10.0, tl&0xf, tl>>4);
     }
-    static boolean plausible(Glucose g, long now) { return g.time>=EARLIEST_PLAUSIBLE && g.time<=now+60000; }
+    static boolean plausibleTime(long time, long now) { return time>=EARLIEST_PLAUSIBLE && time<=now+60000; }
+    static boolean plausible(Glucose g, long now) { return plausibleTime(g.time, now); }
+    static String sourceLabel(String source) {
+        if ("meter".equals(source)) return "Meter";
+        if ("health_connect".equals(source)) return "Health Connect";
+        return "Manual";
+    }
+    static String healthConnectNote(String detail, String origin) {
+        String d = detail == null ? "" : detail.trim();
+        String o = origin == null ? "" : origin.trim();
+        if (d.isEmpty()) return o.isEmpty() ? "Health Connect" : "Health Connect (" + o + ")";
+        return o.isEmpty() ? d + " \u00b7 Health Connect" : d + " \u00b7 Health Connect (" + o + ")";
+    }
+    static long[] intervalBounds(long timeMs, double durationMinutes, long nowMs) {
+        long dur = (Double.isFinite(durationMinutes) && durationMinutes > 0)
+                ? Math.max(1000L, Math.round(durationMinutes * 60000.0))
+                : 1000L;
+        if (Double.isFinite(durationMinutes) && durationMinutes > 0) {
+            if (timeMs + dur <= nowMs) return new long[]{timeMs, timeMs + dur};
+            long end = Math.min(timeMs, nowMs);
+            return new long[]{end - dur, end};
+        }
+        long end = Math.min(timeMs, nowMs);
+        return new long[]{end - dur, end};
+    }
+    static final class Point {
+        final long time; final double value;
+        Point(long time, double value) { this.time=time; this.value=value; }
+    }
+    static final class Summary {
+        final int count; final double avg, min, max, latestValue; final long latestTime;
+        Summary(int count, double avg, double min, double max, double latestValue, long latestTime) {
+            this.count=count; this.avg=avg; this.min=min; this.max=max;
+            this.latestValue=latestValue; this.latestTime=latestTime;
+        }
+    }
+    static final class DailyRange {
+        final LocalDate day; final int count; final double avg, min, max;
+        DailyRange(LocalDate day, int count, double avg, double min, double max) {
+            this.day=day; this.count=count; this.avg=avg; this.min=min; this.max=max;
+        }
+    }
+    static Summary summarize(List<Point> points) {
+        if (points==null || points.isEmpty()) return null;
+        double sum=0, mn=Double.MAX_VALUE, mx=-Double.MAX_VALUE, latestVal=0;
+        long latestTime=Long.MIN_VALUE;
+        for (Point p:points) {
+            sum+=p.value;
+            mn=Math.min(mn,p.value);
+            mx=Math.max(mx,p.value);
+            if (p.time>=latestTime) { latestTime=p.time; latestVal=p.value; }
+        }
+        return new Summary(points.size(),sum/points.size(),mn,mx,latestVal,latestTime);
+    }
+    static List<DailyRange> dailyRanges(List<Point> points, ZoneId zone) {
+        TreeMap<LocalDate,List<Point>> byDay=new TreeMap<>();
+        if (points!=null) {
+            for (Point p:points) {
+                LocalDate d=Instant.ofEpochMilli(p.time).atZone(zone).toLocalDate();
+                byDay.computeIfAbsent(d,k->new ArrayList<>()).add(p);
+            }
+        }
+        List<DailyRange> out=new ArrayList<>(byDay.size());
+        for (Map.Entry<LocalDate,List<Point>> e:byDay.entrySet()) {
+            Summary s=summarize(e.getValue());
+            out.add(new DailyRange(e.getKey(),s.count,s.avg,s.min,s.max));
+        }
+        return out;
+    }
+    static boolean collapseHealthConnect(String kind, int hcCount) {
+        return (hcCount>=2 && ("pulse".equals(kind) || "spo2".equals(kind))) || hcCount>3;
+    }
     /** "min–max", or the single value when they print the same. */
     static String range(double mn, double mx) { return number(mn).equals(number(mx)) ? number(mn) : number(mn)+"\u2013"+number(mx); }
     static String readings(int n) { return n+(n==1?" reading":" readings"); }

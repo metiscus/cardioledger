@@ -70,6 +70,58 @@ public class LogicTest {
         check(Logic.glucoseTag("2 hrs Post-meal").equals("After meal"));
         check(Logic.glucoseTag("Meter reading #9 (meter clock)").equals("Untagged"));
         check(Math.abs(Logic.kgToLb(100)-220.46226218)<1e-8 && Math.abs(Logic.lbToKg(Logic.kgToLb(81.3))-81.3)<1e-9);
+        // Health Connect conversions and helpers
+        check(Math.abs(Logic.gramsToLb(Logic.lbToGrams(175.4))-175.4)<1e-9);
+        check(Math.abs(Logic.gramsToLb(1000)-Logic.LB_PER_KG)<1e-9);
+        check(Logic.mmolToMgdl(6.1)==109.9);
+        check(Math.abs(Logic.mgdlToMmol(180.156)-10.0)<1e-9);
+        check(Logic.mmolToMgdl(Logic.mgdlToMmol(123.4))==123.4);
+        check(Math.abs(Logic.litersToMl(0.25)-250.0)<1e-9 && Math.abs(Logic.mlToLiters(500)-0.5)<1e-9);
+        check(Math.abs(Logic.gramsToMg(1.5)-1500.0)<1e-9 && Math.abs(Logic.mgToGrams(2300)-2.3)<1e-9);
+        check(Logic.plausibleTime(g.time,now) && !Logic.plausibleTime(0,now) && !Logic.plausibleTime(now+120000,now));
+        check(Logic.sourceLabel("meter").equals("Meter"));
+        check(Logic.sourceLabel("health_connect").equals("Health Connect"));
+        check(Logic.sourceLabel("manual").equals("Manual"));
+        check(Logic.sourceLabel(null).equals("Manual"));
+        check(Logic.healthConnectNote("Fasting","Withings").equals("Fasting \u00b7 Health Connect (Withings)"));
+        check(Logic.healthConnectNote("","Fitbit").equals("Health Connect (Fitbit)"));
+        check(Logic.healthConnectNote("Resting","").equals("Resting \u00b7 Health Connect"));
+        check(Logic.healthConnectNote("","").equals("Health Connect"));
+        check(Logic.glucoseTag(Logic.healthConnectNote("Fasting · Breakfast","App")).equals("Fasting"));
+        check(Logic.glucoseTag(Logic.healthConnectNote("Before meal","App")).equals("Before meal"));
+        check(Logic.glucoseTag(Logic.healthConnectNote("After meal","App")).equals("After meal"));
+        check(Logic.glucoseTag(Logic.healthConnectNote("Casual","App")).equals("Casual"));
+        long[] b0=Logic.intervalBounds(100_000L,0,200_000L);
+        check(b0[0]==99_000L && b0[1]==100_000L);
+        long[] b1=Logic.intervalBounds(100_000L,0,90_000L);
+        check(b1[0]==89_000L && b1[1]==90_000L);
+        long[] b2=Logic.intervalBounds(100_000L,2,300_000L);
+        check(b2[0]==100_000L && b2[1]==220_000L);
+        long[] b3=Logic.intervalBounds(100_000L,2,150_000L);
+        check(b3[0]==-20_000L && b3[1]==100_000L);
+        long[] b4=Logic.intervalBounds(200_000L,2,150_000L);
+        check(b4[0]==30_000L && b4[1]==150_000L);
+        // Summary, daily ranges, and Health Connect collapsing
+        check(Logic.summarize(java.util.Collections.emptyList())==null);
+        long tDay1a=Logic.timestamp(LocalDate.of(2026,12,25),LocalTime.of(9,0),z);
+        long tDay1b=Logic.timestamp(LocalDate.of(2026,12,25),LocalTime.of(15,0),z);
+        long tDay2=Logic.timestamp(LocalDate.of(2026,12,26),LocalTime.of(8,0),z);
+        java.util.List<Logic.Point> pts=java.util.Arrays.asList(
+            new Logic.Point(tDay2,98.0),
+            new Logic.Point(tDay1b,96.0),
+            new Logic.Point(tDay1a,94.0)
+        );
+        Logic.Summary sm=Logic.summarize(pts);
+        check(sm!=null && sm.count==3 && Math.abs(sm.avg-96.0)<1e-9 && sm.min==94.0 && sm.max==98.0 && sm.latestTime==tDay2 && sm.latestValue==98.0);
+        java.util.List<Logic.DailyRange> drs=Logic.dailyRanges(pts,z);
+        check(drs.size()==2);
+        check(drs.get(0).day.equals(LocalDate.of(2026,12,25)) && drs.get(0).count==2 && drs.get(0).avg==95.0 && drs.get(0).min==94.0 && drs.get(0).max==96.0);
+        check(drs.get(1).day.equals(LocalDate.of(2026,12,26)) && drs.get(1).count==1 && drs.get(1).avg==98.0 && drs.get(1).min==98.0 && drs.get(1).max==98.0);
+        check(Logic.dailyRanges(java.util.Collections.emptyList(),z).isEmpty());
+        check(!Logic.collapseHealthConnect("pulse",1) && Logic.collapseHealthConnect("pulse",2));
+        check(!Logic.collapseHealthConnect("spo2",1) && Logic.collapseHealthConnect("spo2",2));
+        check(!Logic.collapseHealthConnect("weight",3) && Logic.collapseHealthConnect("weight",4));
+        check(!Logic.collapseHealthConnect("bp",3) && Logic.collapseHealthConnect("bp",4));
         System.out.println("Logic tests passed");
     }
 }

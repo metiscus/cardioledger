@@ -24,6 +24,14 @@ public final class MainActivity extends Activity {
     private final ZoneId zone=ZoneId.systemDefault();
     private Store store; private android.content.SharedPreferences prefs; private LinearLayout root,body; private LocalDate day=LocalDate.now(); private String page="Today";
     @Override public void onCreate(Bundle b){super.onCreate(b);store=new Store(this);prefs=getSharedPreferences("settings",MODE_PRIVATE); if(b!=null){day=LocalDate.parse(b.getString("day",day.toString()));page=b.getString("page","Today");}if(MealReminder.enabled(this))MealReminder.reschedule(this,store);prefs.registerOnSharedPreferenceChangeListener(meterUpdate);render();}
+    @Override protected void onResume(){super.onResume();
+        if(!HealthConnectSync.supported(this))return;
+        if(page.equals("Settings"))render();
+        if(prefs.getBoolean(HealthConnectSync.HC_READ,false)&&System.currentTimeMillis()-lastAutoHcSync>=60_000L){
+            lastAutoHcSync=System.currentTimeMillis();
+            syncHealthConnect(false);
+        }
+    }
     @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putString("day",day.toString());b.putString("page",page);}
     @Override protected void onDestroy(){prefs.unregisterOnSharedPreferenceChangeListener(meterUpdate);if(meter!=null)meter.close();store.close();super.onDestroy();}
     int dp(float v){return (int)(v*getResources().getDisplayMetrics().density+.5f);}
@@ -65,7 +73,7 @@ public final class MainActivity extends Activity {
         Spinner units=new Spinner(this);if(liquid){units.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,new String[]{"mL","US fl oz"}));l.addView(units);}
         if(symptoms)line(l,"Describe breathlessness, swelling, dizziness, fatigue, trouble lying flat, or other changes. Record absence of symptoms if desired.");
         EditText note=field(l,symptoms?"Symptoms / severity":k.equals("glucose")?"Context (fasting, before/after meal, etc.)":"Context / note (optional)",old==null?"":old.note,false);CheckBox excl=new CheckBox(this);excl.setText("Test reading: leave out of charts, summaries and reports");excl.setChecked(old!=null&&old.excluded);l.addView(excl);
-        ScrollView scroll=new ScrollView(this);scroll.addView(l);AlertDialog d=new AlertDialog.Builder(this).setTitle(label(k)).setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();d.setOnShowListener(x->d.getButton(-1).setOnClickListener(v->{try{if(time[0]>System.currentTimeMillis())throw new IllegalArgumentException("Measurement cannot be in the future");double val=symptoms?0:(k.equals("sodium")||k.equals("urine")?Logic.nonnegative(input(a)):Logic.positive(input(a)));Double second=bp?Logic.positive(input(b)):null;if(liquid&&units.getSelectedItemPosition()==1)val*=Logic.ML_PER_OZ;if(k.equals("weight")&&kg())val=Logic.kgToLb(val);if(!Double.isFinite(val))throw new IllegalArgumentException("Invalid amount");if(k.equals("spo2")&&val>100)throw new IllegalArgumentException("Oxygen saturation cannot exceed 100%");if(symptoms&&input(note).isEmpty())throw new IllegalArgumentException("Enter a symptom note");store.save(old==null?0:old.id,time[0],k,val,second,input(note),excl.isChecked());d.dismiss();render();}catch(IllegalArgumentException ex){toast("Check entry: "+ex.getMessage());}}));d.show();}
+        ScrollView scroll=new ScrollView(this);scroll.addView(l);AlertDialog d=new AlertDialog.Builder(this).setTitle(label(k)).setView(scroll).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();d.setOnShowListener(x->d.getButton(-1).setOnClickListener(v->{try{if(time[0]>System.currentTimeMillis())throw new IllegalArgumentException("Measurement cannot be in the future");double val=symptoms?0:(k.equals("sodium")||k.equals("urine")?Logic.nonnegative(input(a)):Logic.positive(input(a)));Double second=bp?Logic.positive(input(b)):null;if(liquid&&units.getSelectedItemPosition()==1)val*=Logic.ML_PER_OZ;if(k.equals("weight")&&kg())val=Logic.kgToLb(val);if(!Double.isFinite(val))throw new IllegalArgumentException("Invalid amount");if(k.equals("spo2")&&val>100)throw new IllegalArgumentException("Oxygen saturation cannot exceed 100%");if(symptoms&&input(note).isEmpty())throw new IllegalArgumentException("Enter a symptom note");long savedId=store.save(old==null?0:old.id,time[0],k,val,second,input(note),excl.isChecked());if(old==null||"manual".equals(old.source)){if(excl.isChecked()){if(old!=null)HealthConnectSync.deleteManual(this,prefs,k,savedId);}else HealthConnectSync.writeEntry(this,prefs,savedId,time[0],k,val,second,input(note));}d.dismiss();render();}catch(IllegalArgumentException ex){toast("Check entry: "+ex.getMessage());}}));d.show();}
     private void editJournal(String kind, Store.Entry old) {
         boolean meal=kind.equals("meal");
         LinearLayout l=dialogBody();
@@ -108,6 +116,7 @@ public final class MainActivity extends Activity {
                 double amount=meal?carbs.getSelectedItemPosition():input(duration).isEmpty()?0:Logic.positive(input(duration));
                 long id=store.save(old==null?0:old.id,time[0],kind,amount,null,description,false);
                 if(meal&&(old==null||old.time!=time[0]))MealReminder.update(this,id,time[0]);
+                if(!meal&&(old==null||"manual".equals(old.source)))HealthConnectSync.writeEntry(this,prefs,id,time[0],kind,amount,null,description);
                 dialog.dismiss();
                 render();
             }catch(IllegalArgumentException e){toast("Check entry: "+e.getMessage());}
@@ -117,18 +126,43 @@ public final class MainActivity extends Activity {
     private boolean isJournal(Store.Entry e){return e.kind.equals("meal")||e.kind.equals("activity");}
     private void showEntry(LinearLayout l, Store.Entry e) {
         boolean journal=isJournal(e);
-        line(l,clock(e.time)+" · "+label(e.kind)+" · "+(journal?Logic.journalValue(e.kind,e.a):value(e))
+        String src="manual".equals(e.source)?"":" · "+Logic.sourceLabel(e.source);
+        line(l,clock(e.time)+" · "+label(e.kind)+" · "+(journal?Logic.journalValue(e.kind,e.a):value(e))+src
                 +(e.excluded?" (test: left out of charts and reports)":"")
                 +(e.note.isEmpty()||e.kind.equals("symptoms")?"":"\n"+e.note));
         split(l,"Edit",()->{if(journal)editJournal(e.kind,e);else editEntry(e.kind,e,null);},
                 "Delete",()->new AlertDialog.Builder(this).setTitle("Delete this entry?")
                         .setNegativeButton("Cancel",null).setPositiveButton("Delete",(d,w)->{
                             store.delete(e.id);
+                            if("manual".equals(e.source))HealthConnectSync.deleteManual(this,prefs,e.kind,e.id);
                             if(e.kind.equals("meal"))MealReminder.cancel(this,e.id);
                             render();
                         }).show());
     }
-    void history(){dayBar();LinearLayout l=card();title(l,"Journal entries");List<Store.Entry> es=allEntries(day,null);if(es.isEmpty())line(l,"No entries for this date.");for(Store.Entry e:es)showEntry(l,e);medication();}
+    void history(){dayBar();LinearLayout l=card();title(l,"Journal entries");
+        List<Store.Entry> es=allEntries(day,null);
+        if(es.isEmpty()){line(l,"No entries for this date.");medication();return;}
+        Map<String,List<Store.Entry>> hcByKind=new LinkedHashMap<>();
+        for(Store.Entry e:es)if("health_connect".equals(e.source))hcByKind.computeIfAbsent(e.kind,k->new ArrayList<>()).add(e);
+        Set<String> collapsedKinds=new HashSet<>();
+        for(Map.Entry<String,List<Store.Entry>> en:hcByKind.entrySet())if(Logic.collapseHealthConnect(en.getKey(),en.getValue().size()))collapsedKinds.add(en.getKey());
+        for(Store.Entry e:es){
+            if("health_connect".equals(e.source)&&collapsedKinds.contains(e.kind))continue;
+            showEntry(l,e);
+        }
+        for(String k:collapsedKinds){
+            List<Store.Entry> group=new ArrayList<>(hcByKind.get(k));
+            Collections.reverse(group); // ascending for stats/display
+            List<Store.Entry> real=new ArrayList<>();
+            for(Store.Entry e:group)if(!e.excluded)real.add(e);
+            String u=Charts.unit(prefs,k);
+            String summaryText;
+            if(real.isEmpty())summaryText=group.size()+" test readings (left out of charts and reports)";
+            else summaryText=hcSummaryText(k,real,u);
+            line(l,label(k)+" · Health Connect ("+group.size()+" readings)\n"+summaryText);
+            addButton(l,"Inspect readings ("+group.size()+")",()->showDayHcReadingsDialog(k,group));
+        }
+        medication();}
     void addMed(){LinearLayout l=dialogBody();EditText n=field(l,"Medication name","",false),dose=field(l,"Prescribed dose (include units)","",false);final LocalTime[] time={LocalTime.of(8,0)};TextView t=text("Scheduled: 08:00",15,INK);l.addView(t);addButton(l,"Choose time",()->new TimePickerDialog(this,(v,h,m)->{time[0]=LocalTime.of(h,m);t.setText("Scheduled: "+time[0]);},time[0].getHour(),time[0].getMinute(),true).show());AlertDialog d=new AlertDialog.Builder(this).setTitle("Daily dose schedule").setView(l).setNegativeButton("Cancel",null).setPositiveButton("Save",null).create();d.setOnShowListener(x->d.getButton(-1).setOnClickListener(v->{if(input(n).isEmpty()||input(dose).isEmpty()){toast("Enter medication name and prescribed dose");return;}store.addMed(input(n),input(dose),time[0].toString());d.dismiss();render();}));d.show();}
     String stamp(long t){return Instant.ofEpochMilli(t).atZone(zone).format(DateTimeFormatter.ISO_OFFSET_DATE_TIME);}
     @Override protected void onActivityResult(int req,int result,Intent data){super.onActivityResult(req,result,data);
@@ -156,27 +190,128 @@ public final class MainActivity extends Activity {
         root.setOnApplyWindowInsetsListener((v,i)->{int a=0,t,c=0,b;if(Build.VERSION.SDK_INT>=30){android.graphics.Insets s=i.getInsets(WindowInsets.Type.systemBars()|WindowInsets.Type.displayCutout());a=s.left;t=s.top;c=s.right;b=s.bottom;}else{t=i.getSystemWindowInsetTop();b=i.getSystemWindowInsetBottom();}
             v.setPadding(a,t,c,0);navBar.setPadding(0,dp(6),0,b+dp(4));return i;});
         setContentView(root);root.requestApplyInsets();
-        switch(page){case "History": history();break;case "Trends": trends();break;case "Settings":settings();meterCard();reportCard();break;default:today();}
+        switch(page){case "History": history();break;case "Trends": trends();break;case "Settings":settings();meterCard();healthConnectCard();reportCard();break;default:today();}
     }
 
 
-    /** One metric on Today: every reading of the day (oldest first, tap to edit) plus a quick summary when there are several. */
+    /** One metric on Today: manual/meter entries as rows; dense Health Connect / watch readings collapsed into avg, range & graph. */
     void metricBlock(LinearLayout l,String k){
         List<Store.Entry> es=allEntries(day,k);Collections.reverse(es);
         LinearLayout box=column();box.setBackground(ripple(BG,dp(12)));box.setPadding(dp(14),dp(8),dp(14),dp(10));
         LinearLayout head=row();head.setGravity(Gravity.CENTER_VERTICAL);TextView a=text(label(k),13,MUTED);a.setPadding(0,0,0,0);head.addView(a,new LinearLayout.LayoutParams(0,-2,1));
         TextView add=text("+ Add",14,ACCENT);add.setTypeface(null,Typeface.BOLD);add.setPadding(dp(12),dp(6),0,dp(6));head.addView(add);head.setOnClickListener(v->editEntry(k,null,null));box.addView(head);
         if(es.isEmpty())box.addView(text("Not logged",16,MUTED));
-        List<Store.Entry> real=new ArrayList<>();
-        for(Store.Entry e:es){if(!e.excluded)real.add(e);
-            String tag=k.equals("glucose")&&!Logic.glucoseTag(e.note).equals("Untagged")?"  \u00b7  "+Logic.glucoseTag(e.note):"";
-            LinearLayout r=row();r.setGravity(Gravity.CENTER_VERTICAL);r.setOnClickListener(v->editEntry(k,e,null));
-            TextView t=text(clock(e.time),13,MUTED);t.setPadding(0,dp(6),dp(14),dp(6));
-            TextView val=text(value(e)+tag+(e.excluded?"  (test)":""),e.excluded?15:18,e.excluded?MUTED:INK);val.setPadding(0,dp(6),0,dp(6));
-            if(e.excluded)val.setPaintFlags(val.getPaintFlags()|android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);else val.setTypeface(null,Typeface.BOLD);
-            r.addView(t);r.addView(val);box.addView(r);}
-        if(real.size()>1)box.addView(text(dayStats(k,real),12,MUTED));
+        List<Store.Entry> manual=new ArrayList<>(), hc=new ArrayList<>();
+        for(Store.Entry e:es){if("health_connect".equals(e.source))hc.add(e);else manual.add(e);}
+        if(!manual.isEmpty()&&!hc.isEmpty()){
+            TextView ml=text("Manual",11,MUTED);ml.setTypeface(null,Typeface.BOLD);ml.setPadding(0,dp(2),0,0);box.addView(ml);
+        }
+        List<Store.Entry> manualReal=new ArrayList<>();
+        for(Store.Entry e:manual){if(!e.excluded)manualReal.add(e);metricEntryRow(box,k,e,"");}
+        if(manualReal.size()>1)box.addView(text(dayStats(k,manualReal),12,MUTED));
+        if(!hc.isEmpty()){
+            if(Logic.collapseHealthConnect(k,hc.size())){
+                List<Store.Entry> hcReal=new ArrayList<>();
+                for(Store.Entry e:hc)if(!e.excluded)hcReal.add(e);
+                LinearLayout sub=column();
+                android.graphics.drawable.GradientDrawable sg=new android.graphics.drawable.GradientDrawable();
+                sg.setColor(Color.WHITE);sg.setCornerRadius(dp(10));sg.setStroke(dp(1),0xffe0e8ec);
+                sub.setBackground(sg);sub.setPadding(dp(12),dp(8),dp(12),dp(10));
+                LinearLayout sh=row();sh.setGravity(Gravity.CENTER_VERTICAL);
+                TextView sl=text("Watch / Health Connect",12,MUTED);sl.setTypeface(null,Typeface.BOLD);sl.setPadding(0,0,0,0);
+                sh.addView(sl,new LinearLayout.LayoutParams(0,-2,1));
+                TextView viewAll=text("View all ("+hc.size()+")",12,TEAL);viewAll.setTypeface(null,Typeface.BOLD);viewAll.setPadding(dp(8),dp(2),0,dp(2));
+                viewAll.setOnClickListener(v->showDayHcReadingsDialog(k,hc));
+                sh.addView(viewAll);
+                sub.addView(sh);
+                if(hcReal.isEmpty()){
+                    sub.addView(text(hc.size()+" test readings (left out of charts and reports)",13,MUTED));
+                }else{
+                    String u=Charts.unit(prefs,k);
+                    TextView avgLine=text(hcSummaryText(k,hcReal,u),15,INK);avgLine.setTypeface(null,Typeface.BOLD);avgLine.setPadding(0,dp(4),0,dp(2));sub.addView(avgLine);
+                    sub.addView(text(hcLatestText(k,hcReal),12,MUTED));
+                    if(hcReal.size()>=2&&!k.equals("bp")){
+                        ChartView cv=Charts.intraday(this,hcReal,zone,u,start(day),start(day.plusDays(1)));
+                        cv.setContentDescription(label(k)+" Health Connect intraday graph. "+hcSummaryText(k,hcReal,u));
+                        LinearLayout.LayoutParams cp=new LinearLayout.LayoutParams(-1,dp(120));cp.topMargin=dp(4);sub.addView(cv,cp);
+                        TextView hint=text("Touch graph to inspect",11,MUTED);hint.setPadding(0,dp(2),0,0);sub.addView(hint);
+                    }
+                }
+                LinearLayout.LayoutParams sp=new LinearLayout.LayoutParams(-1,-2);sp.topMargin=dp(6);box.addView(sub,sp);
+            }else{
+                for(Store.Entry e:hc)metricEntryRow(box,k,e,"  \u00b7  HC");
+            }
+        }
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.bottomMargin=dp(8);l.addView(box,p);}
+    private void metricEntryRow(LinearLayout box,String k,Store.Entry e,String suffix){
+        String tag=k.equals("glucose")&&!Logic.glucoseTag(e.note).equals("Untagged")?"  \u00b7  "+Logic.glucoseTag(e.note):"";
+        LinearLayout r=row();r.setGravity(Gravity.CENTER_VERTICAL);r.setOnClickListener(v->editEntry(k,e,null));
+        TextView t=text(clock(e.time),13,MUTED);t.setPadding(0,dp(6),dp(14),dp(6));
+        TextView val=text(value(e)+tag+suffix+(e.excluded?"  (test)":""),e.excluded?15:18,e.excluded?MUTED:INK);val.setPadding(0,dp(6),0,dp(6));
+        if(e.excluded)val.setPaintFlags(val.getPaintFlags()|android.graphics.Paint.STRIKE_THRU_TEXT_FLAG);else val.setTypeface(null,Typeface.BOLD);
+        r.addView(t);r.addView(val);box.addView(r);
+    }
+    private String hcSummaryText(String k,List<Store.Entry> hcReal,String u){
+        if(k.equals("bp")){
+            double sa=0,sb=0;int nb=0;
+            for(Store.Entry e:hcReal){sa+=e.a;if(e.b!=null){sb+=e.b;nb++;}}
+            return "Avg "+num(sa/hcReal.size())+(nb>0?"/"+num(sb/nb):"")+(u.isEmpty()?"":" "+u);
+        }
+        List<Logic.Point> pts=new ArrayList<>(hcReal.size());
+        for(Store.Entry e:hcReal)pts.add(new Logic.Point(e.time,k.equals("weight")?wDisp(e.a):e.a));
+        Logic.Summary s=Logic.summarize(pts);
+        return "Avg "+num(s.avg)+" \u00b7 Range "+Logic.range(s.min,s.max)+(u.isEmpty()?"":" "+u);
+    }
+    private String hcLatestText(String k,List<Store.Entry> hcReal){
+        if(k.equals("bp")){
+            Store.Entry last=hcReal.get(hcReal.size()-1);
+            return "Latest "+value(last)+" at "+clock(last.time);
+        }
+        List<Logic.Point> pts=new ArrayList<>(hcReal.size());
+        for(Store.Entry e:hcReal)pts.add(new Logic.Point(e.time,k.equals("weight")?wDisp(e.a):e.a));
+        Logic.Summary s=Logic.summarize(pts);
+        String out="Latest "+num(s.latestValue)+" at "+clock(s.latestTime);
+        if(k.equals("pulse")){
+            for(int i=hcReal.size()-1;i>=0;i--){
+                if(hcReal.get(i).note!=null&&hcReal.get(i).note.startsWith("Resting")){
+                    out+=" \u00b7 Resting "+num(hcReal.get(i).a);
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+    private void showDayHcReadingsDialog(String k,List<Store.Entry> hc){
+        List<Store.Entry> items=new ArrayList<>(hc);
+        Collections.reverse(items); // newest first inside the dialog
+        String[] rows=new String[items.size()];
+        for(int i=0;i<items.size();i++){
+            Store.Entry e=items.get(i);
+            rows[i]=clock(e.time)+" \u00b7 "+value(e)+(e.excluded?" (test)":"")+(e.note.isEmpty()?"":"\n"+e.note);
+        }
+        ListView lv=new ListView(this);
+        lv.setAdapter(new ArrayAdapter<>(this,android.R.layout.simple_list_item_1,rows));
+        AlertDialog dialog=new AlertDialog.Builder(this)
+                .setTitle(label(k)+" \u00b7 Health Connect ("+items.size()+")")
+                .setView(lv)
+                .setNegativeButton("Close",null)
+                .create();
+        lv.setOnItemClickListener((parent,view,pos,id)->{
+            Store.Entry chosen=items.get(pos);
+            dialog.dismiss();
+            new AlertDialog.Builder(this)
+                    .setTitle(clock(chosen.time)+" \u00b7 "+value(chosen))
+                    .setItems(new String[]{"Edit","Delete"},(d,w)->{
+                        if(w==0)editEntry(k,chosen,null);
+                        else new AlertDialog.Builder(this).setTitle("Delete this entry?")
+                                .setNegativeButton("Cancel",null).setPositiveButton("Delete",(d2,w2)->{
+                                    store.delete(chosen.id);
+                                    render();
+                                }).show();
+                    }).show();
+        });
+        dialog.show();
+    }
     String dayStats(String k,List<Store.Entry> es){
         double sa=0,sb=0,mn=Double.MAX_VALUE,mx=-Double.MAX_VALUE;int nb=0;
         for(Store.Entry e:es){double a=k.equals("weight")?wDisp(e.a):e.a;sa+=a;mn=Math.min(mn,a);mx=Math.max(mx,a);if(e.b!=null){sb+=e.b;nb++;}}
@@ -298,7 +433,9 @@ public final class MainActivity extends Activity {
         addButton(l,"Add daily dose schedule",this::addMed);
         l=card();title(l,"Data and privacy");line(l,"Stored on this device. No network permission, cloud sync or analytics. CSV exports contain private health information and are not restorable backups.");
         addButton(l,"Export all recorded data (CSV)",()->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.addCategory(Intent.CATEGORY_OPENABLE);i.setType("text/csv");i.putExtra(Intent.EXTRA_TITLE,"cardioledger-"+LocalDate.now(zone)+".csv");startActivityForResult(i,EXPORT);});}
-    private static final int BT=11, ASSOCIATE_METER=14;
+    private static final int BT=11, ASSOCIATE_METER=14, HC_READ_PERM=15, HC_WRITE_PERM=16;
+    private long lastAutoHcSync;
+    private TextView hcStatus;
     private MeterSync meter;
     private TextView autoStatus;
     private boolean associationPending;
@@ -373,8 +510,111 @@ public final class MainActivity extends Activity {
         List<String> missing=new ArrayList<>();for(String p:want)if(checkSelfPermission(p)!=android.content.pm.PackageManager.PERMISSION_GRANTED)missing.add(p);
         if(!missing.isEmpty()){requestPermissions(missing.toArray(new String[0]),BT);return;}
         meterDialog();}
+    void healthConnectCard(){
+        hcStatus=null;
+        if(!HealthConnectSync.supported(this))return;
+        LinearLayout l=card();title(l,"Health Connect");
+        line(l,"Optional integration with Android's built-in Health Connect (Android 14+). Both directions are off by default. Core vitals and activities sync; water and sodium sync when enabled in Optional tracking.");
+        boolean readOn=prefs.getBoolean(HealthConnectSync.HC_READ,false);
+        boolean writeOn=prefs.getBoolean(HealthConnectSync.HC_WRITE,false);
+        Switch readSw=new Switch(this);
+        readSw.setText("Read from Health Connect");
+        readSw.setTextSize(16);readSw.setTextColor(INK);readSw.setPadding(0,dp(8),0,dp(8));
+        readSw.setChecked(readOn);
+        readSw.setOnCheckedChangeListener((b,on)->{
+            if(!on){prefs.edit().putBoolean(HealthConnectSync.HC_READ,false).apply();render();return;}
+            String[] missing=HealthConnectSync.missingPermissions(this,HealthConnectSync.readPermissions(prefs));
+            if(missing.length>0)requestPermissions(missing,HC_READ_PERM);
+            else{prefs.edit().putBoolean(HealthConnectSync.HC_READ,true).apply();lastAutoHcSync=System.currentTimeMillis();syncHealthConnect(true);render();}
+        });
+        l.addView(readSw);
+        Switch writeSw=new Switch(this);
+        writeSw.setText("Write to Health Connect");
+        writeSw.setTextSize(16);writeSw.setTextColor(INK);writeSw.setPadding(0,dp(8),0,dp(8));
+        writeSw.setChecked(writeOn);
+        writeSw.setOnCheckedChangeListener((b,on)->{
+            if(!on){prefs.edit().putBoolean(HealthConnectSync.HC_WRITE,false).apply();render();return;}
+            String[] missing=HealthConnectSync.missingPermissions(this,HealthConnectSync.writePermissions(prefs));
+            if(missing.length>0)requestPermissions(missing,HC_WRITE_PERM);
+            else{prefs.edit().putBoolean(HealthConnectSync.HC_WRITE,true).apply();render();}
+        });
+        l.addView(writeSw);
+        hcStatus=text(healthConnectStatusText(),14,MUTED);
+        l.addView(hcStatus);
+        List<String> missingAll=new ArrayList<>();
+        if(readOn)Collections.addAll(missingAll,HealthConnectSync.missingPermissions(this,HealthConnectSync.readPermissions(prefs)));
+        if(writeOn)Collections.addAll(missingAll,HealthConnectSync.missingPermissions(this,HealthConnectSync.writePermissions(prefs)));
+        if(!missingAll.isEmpty()){
+            line(l,"Some Health Connect permissions are not granted (for example, after turning on Water or Sodium tracking).");
+            addButton(l,"Grant missing permissions",()->requestPermissions(missingAll.toArray(new String[0]),readOn?HC_READ_PERM:HC_WRITE_PERM));
+        }
+        if(readOn)addButton(l,"Sync now",()->syncHealthConnect(true));
+        if(writeOn)addButton(l,"Push last 30 days",()->{
+            long now=System.currentTimeMillis();
+            long from=Logic.start(LocalDate.now(zone).minusDays(29),zone);
+            List<Store.Entry> entries=store.manualEntries(from,now+60000);
+            toast("Pushing manual entries to Health Connect\u2026");
+            HealthConnectSync.pushEntries(this,prefs,entries,summary->{
+                toast(summary);
+                if(hcStatus!=null)hcStatus.setText(healthConnectStatusText());
+            });
+        });
+        addButton(l,"Manage Health Connect permissions",()->{
+            try{startActivity(HealthConnectSync.managePermissionsIntent(this));}
+            catch(ActivityNotFoundException e){toast("Health Connect settings are unavailable on this device.");}
+        });
+    }
+    private String healthConnectStatusText(){
+        boolean readOn=prefs.getBoolean(HealthConnectSync.HC_READ,false);
+        boolean writeOn=prefs.getBoolean(HealthConnectSync.HC_WRITE,false);
+        StringBuilder sb=new StringBuilder();
+        if(readOn){
+            long last=prefs.getLong(HealthConnectSync.HC_LAST_SYNC_TIME,0);
+            if(last==0)sb.append("Read: on (not synced yet).");
+            else{
+                String at=Instant.ofEpochMilli(last).atZone(zone).format(DateTimeFormatter.ofPattern("MMM d, HH:mm"));
+                sb.append("Read: last synced ").append(at).append("\n").append(prefs.getString(HealthConnectSync.HC_LAST_SYNC_RESULT,""));
+            }
+        }else sb.append("Read: off.");
+        sb.append("\n");
+        if(writeOn){
+            String err=prefs.getString(HealthConnectSync.HC_LAST_WRITE_ERROR,null);
+            sb.append(err==null?"Write: on (pushes new and edited manual entries).":"Write: on.\n"+err);
+        }else sb.append("Write: off.");
+        return sb.toString();
+    }
+    private void syncHealthConnect(boolean manual){
+        if(!HealthConnectSync.supported(this)||!prefs.getBoolean(HealthConnectSync.HC_READ,false))return;
+        if(manual)toast("Syncing Health Connect\u2026");
+        HealthConnectSync.syncRead(this,prefs,res->{
+            if(manual)toast(res.summary);
+            if(page.equals("Settings")){
+                if(hcStatus!=null)hcStatus.setText(healthConnectStatusText());
+            }else if(res.added>0){
+                render();
+            }
+        });
+    }
     @Override public void onRequestPermissionsResult(int req,String[] perms,int[] res){super.onRequestPermissionsResult(req,perms,res);
         if(req==REMINDER_PERMISSION){setMealReminders(res.length>0&&res[0]==android.content.pm.PackageManager.PERMISSION_GRANTED);return;}
+        if(req==HC_READ_PERM){
+            if(HealthConnectSync.hasAnyPermission(this,HealthConnectSync.readPermissions(prefs))){
+                prefs.edit().putBoolean(HealthConnectSync.HC_READ,true).apply();
+                lastAutoHcSync=System.currentTimeMillis();
+                syncHealthConnect(true);
+            }else{
+                toast("Health Connect read permissions were not granted. Use Manage Health Connect permissions to allow access.");
+            }
+            render();return;
+        }
+        if(req==HC_WRITE_PERM){
+            if(HealthConnectSync.hasAnyPermission(this,HealthConnectSync.writePermissions(prefs))){
+                prefs.edit().putBoolean(HealthConnectSync.HC_WRITE,true).apply();
+            }else{
+                toast("Health Connect write permissions were not granted. Use Manage Health Connect permissions to allow access.");
+            }
+            render();return;
+        }
         if(req!=BT)return;for(int r:res)if(r!=android.content.pm.PackageManager.PERMISSION_GRANTED){toast("Bluetooth permission is needed to sync the meter");return;}meterDialog();}
     void meterDialog(){
         BluetoothAdapter ad=MeterAutoSync.adapter(this);

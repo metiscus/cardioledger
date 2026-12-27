@@ -18,7 +18,19 @@ final class Store extends SQLiteOpenHelper {
         long id,medId,recorded; String day,name,dose,scheduled,status;
         Dose(Cursor c) { id=c.getLong(0); medId=c.getLong(1); day=c.getString(2); name=c.getString(3); dose=c.getString(4); scheduled=c.getString(5); status=c.getString(6); recorded=c.getLong(7); }
     }
-    Store(Context c) { super(c,"ledger.db",null,3); }
+    static final class Imported {
+        final String extId, kind, note; final long time; final double a; final Double b;
+        Imported(String extId, long time, String kind, double a, Double b, String note) {
+            this.extId=extId; this.time=time; this.kind=kind; this.a=a; this.b=b; this.note=note==null?"":note;
+        }
+    }
+    static final class ImportResult {
+        final int added, duplicates, skipped; final String summary;
+        ImportResult(int added, int duplicates, int skipped, String summary) {
+            this.added=added; this.duplicates=duplicates; this.skipped=skipped; this.summary=summary;
+        }
+    }
+    Store(Context c) { super(c,"ledger.db",null,4); }
     @Override public void onCreate(SQLiteDatabase db) {
         db.execSQL("CREATE TABLE entries(id INTEGER PRIMARY KEY, time INTEGER NOT NULL, kind TEXT NOT NULL, a REAL NOT NULL, b REAL, note TEXT NOT NULL, source TEXT NOT NULL, ext_id TEXT, excluded INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE UNIQUE INDEX entries_ext ON entries(source,ext_id)");
@@ -26,14 +38,16 @@ final class Store extends SQLiteOpenHelper {
         db.execSQL("CREATE INDEX entries_kind_time ON entries(kind,time)");
         db.execSQL("CREATE TABLE meds(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, dose TEXT NOT NULL, time TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1)");
         db.execSQL("CREATE TABLE doses(id INTEGER PRIMARY KEY, med_id INTEGER NOT NULL, day TEXT NOT NULL, name TEXT NOT NULL, dose TEXT NOT NULL, scheduled TEXT NOT NULL, status TEXT NOT NULL, recorded INTEGER NOT NULL, UNIQUE(med_id,day))");
+        db.execSQL("CREATE TABLE deleted_ext(source TEXT NOT NULL, ext_id TEXT NOT NULL, PRIMARY KEY(source, ext_id))");
     }
     @Override public void onUpgrade(SQLiteDatabase db,int oldV,int newV) {
-        if (oldV<1 || newV!=3) throw new IllegalStateException("Migration required");
+        if (oldV<1 || newV!=4) throw new IllegalStateException("Migration required");
         if (oldV<2) {
             db.execSQL("ALTER TABLE entries ADD COLUMN ext_id TEXT");
             db.execSQL("CREATE UNIQUE INDEX entries_ext ON entries(source,ext_id)");
         }
         if (oldV<3) db.execSQL("ALTER TABLE entries ADD COLUMN excluded INTEGER NOT NULL DEFAULT 0");
+        if (oldV<4) db.execSQL("CREATE TABLE IF NOT EXISTS deleted_ext(source TEXT NOT NULL, ext_id TEXT NOT NULL, PRIMARY KEY(source, ext_id))");
     }
     long save(long id,long time,String kind,double a,Double b,String note,boolean excluded) {
         ContentValues v=new ContentValues(); v.put("time",time); v.put("kind",kind); v.put("a",a); if(b==null)v.putNull("b");else v.put("b",b); v.put("note",note); v.put("excluded",excluded?1:0);
@@ -78,7 +92,69 @@ final class Store extends SQLiteOpenHelper {
         db.update("entries",n,"source=? AND ext_id=? AND note LIKE 'Meter reading #%'",new String[]{source,extId});
         return false;
     }
-    void delete(long id) { getWritableDatabase().delete("entries","id=?",new String[]{""+id}); }
+    private static boolean validImported(Imported item, long now) {
+        if (item.extId==null || item.extId.isEmpty() || !Logic.plausibleTime(item.time,now)) return false;
+        if (!Double.isFinite(item.a)) return false;
+        switch (item.kind) {
+            case "bp": return item.a>0 && item.b!=null && Double.isFinite(item.b) && item.b>0;
+            case "spo2": return item.a>0 && item.a<=100;
+            case "weight": case "pulse": case "glucose": case "fluid": return item.a>0;
+            case "sodium": case "activity": return item.a>=0;
+            default: return false;
+        }
+    }
+    ImportResult importHealthConnect(List<Imported> items, int skippedIn, String error, long now) {
+        int added=0, duplicates=0, skipped=skippedIn;
+        if (!items.isEmpty()) {
+            SQLiteDatabase db=getWritableDatabase();
+            db.beginTransaction();
+            try {
+                for (Imported item:items) {
+                    if (!validImported(item,now)) { skipped++; continue; }
+                    boolean deleted;
+                    try (Cursor c=db.rawQuery("SELECT 1 FROM deleted_ext WHERE source='health_connect' AND ext_id=?",new String[]{item.extId})) {
+                        deleted=c.moveToFirst();
+                    }
+                    if (deleted) { duplicates++; continue; }
+                    ContentValues v=new ContentValues();
+                    v.put("time",item.time); v.put("kind",item.kind); v.put("a",item.a);
+                    if (item.b==null) v.putNull("b"); else v.put("b",item.b);
+                    v.put("note",item.note); v.put("source","health_connect"); v.put("ext_id",item.extId);
+                    if (db.insertWithOnConflict("entries",null,v,SQLiteDatabase.CONFLICT_IGNORE)!=-1) added++;
+                    else duplicates++;
+                }
+                db.setTransactionSuccessful();
+            } finally { db.endTransaction(); }
+        }
+        String summary=(error==null?"Done. ":error+"\n")+added+" new, "+duplicates+" already saved"
+                +(skipped>0?", "+skipped+" skipped":"")+".";
+        return new ImportResult(added,duplicates,skipped,summary);
+    }
+    void delete(long id) {
+        SQLiteDatabase db=getWritableDatabase();
+        db.beginTransaction();
+        try {
+            try (Cursor c=db.rawQuery("SELECT source,ext_id FROM entries WHERE id=?",new String[]{""+id})) {
+                if (c.moveToFirst()) {
+                    String source=c.getString(0), extId=c.isNull(1)?null:c.getString(1);
+                    if ("health_connect".equals(source) && extId!=null) {
+                        ContentValues v=new ContentValues();
+                        v.put("source",source); v.put("ext_id",extId);
+                        db.insertWithOnConflict("deleted_ext",null,v,SQLiteDatabase.CONFLICT_IGNORE);
+                    }
+                }
+            }
+            db.delete("entries","id=?",new String[]{""+id});
+            db.setTransactionSuccessful();
+        } finally { db.endTransaction(); }
+    }
+    List<Entry> manualEntries(long start, long end) {
+        ArrayList<Entry> r=new ArrayList<>();
+        try (Cursor c=getReadableDatabase().rawQuery("SELECT id,time,kind,a,b,note,source,excluded FROM entries WHERE time>=? AND time<? AND excluded=0 AND source='manual' ORDER BY time ASC,id ASC",new String[]{""+start,""+end})) {
+            while (c.moveToNext()) r.add(new Entry(c));
+        }
+        return r;
+    }
     Long mealTime(long id) {
         try(Cursor c=getReadableDatabase().rawQuery("SELECT time FROM entries WHERE id=? AND kind='meal'",new String[]{""+id})) {
             return c.moveToFirst()?c.getLong(0):null;

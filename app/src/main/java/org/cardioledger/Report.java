@@ -108,7 +108,7 @@ final class Report {
         if (!name.isEmpty()||!dob.isEmpty()) text("Patient: "+name+(dob.isEmpty()?"":"   Date of birth: "+dob),bold);
         text("Generated "+DateTimeFormatter.ofPattern("MMM d, yyyy HH:mm").format(ZonedDateTime.now(zone)),small);
         y+=4;
-        text("This is a plain record of values the patient entered by hand or imported from a Bluetooth glucose meter. Meter readings use the meter's own clock. "
+        text("This is a plain record of values the patient entered by hand or imported from a Bluetooth glucose meter or Health Connect. Meter readings use the meter's own clock. "
             +"Meter control-solution tests and readings the patient marked as test are excluded. The report makes no interpretation: it contains no targets, alerts or advice.",body);
 
         heading("Summary");
@@ -171,8 +171,40 @@ final class Report {
         medication(first,today);
 
         heading("All journal entries");
+        Map<String,List<Store.Entry>> hcGroups=new HashMap<>();
+        for (Store.Entry e : all) {
+            if ("health_connect".equals(e.source)) {
+                String key=Instant.ofEpochMilli(e.time).atZone(zone).toLocalDate()+"\u0000"+e.kind;
+                hcGroups.computeIfAbsent(key,k->new ArrayList<>()).add(e);
+            }
+        }
+        Set<String> emittedGroups=new HashSet<>();
         List<String[]> all2=new ArrayList<>();
-        for (Store.Entry e : all) all2.add(new String[]{when(e.time),Logic.shortName(e.kind),value(e),e.source.equals("meter")?"Meter":"Manual",e.note});
+        for (Store.Entry e : all) {
+            if ("health_connect".equals(e.source)) {
+                String key=Instant.ofEpochMilli(e.time).atZone(zone).toLocalDate()+"\u0000"+e.kind;
+                List<Store.Entry> group=hcGroups.get(key);
+                if (group!=null && Logic.collapseHealthConnect(e.kind,group.size())) {
+                    if (!emittedGroups.add(key)) continue;
+                    LocalDate d=Instant.ofEpochMilli(e.time).atZone(zone).toLocalDate();
+                    String u=Charts.unit(prefs,e.kind);
+                    String valStr;
+                    if (e.kind.equals("bp")) {
+                        double sa=0,sb=0;int nb=0;
+                        for (Store.Entry ge : group) { sa+=ge.a; if (ge.b!=null) { sb+=ge.b; nb++; } }
+                        valStr="avg "+Logic.number(sa/group.size())+(nb>0?"/"+Logic.number(sb/nb):"")+(u.isEmpty()?"":" "+u);
+                    } else {
+                        List<Logic.Point> pts=new ArrayList<>(group.size());
+                        for (Store.Entry ge : group) pts.add(new Logic.Point(ge.time,cv(e.kind,ge.a)));
+                        Logic.Summary s=Logic.summarize(pts);
+                        valStr="avg "+Logic.number(s.avg)+" ("+Logic.range(s.min,s.max)+")"+(u.isEmpty()?"":" "+u);
+                    }
+                    all2.add(new String[]{DAY.format(d),Logic.shortName(e.kind),valStr,"Health Connect",group.size()+" readings"});
+                    continue;
+                }
+            }
+            all2.add(new String[]{when(e.time),Logic.shortName(e.kind),value(e),Logic.sourceLabel(e.source),e.note});
+        }
         if (all2.isEmpty()) text("No entries in this period.",body);
         else table(new String[]{"When","Type","Value","Source","Note"},new float[]{80,85,85,50,215},all2);
         closePage();

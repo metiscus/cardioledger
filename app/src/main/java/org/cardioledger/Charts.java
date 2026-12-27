@@ -47,6 +47,44 @@ final class Charts {
         } else {
             if (k.equals("glucose") && !gf.equals("All")) es.removeIf(e->!Logic.glucoseTag(e.note).equals(gf));
             if (k.equals("bp")) es.removeIf(e->e.b==null);
+            List<Logic.Point> hcPoints=new ArrayList<>(), manualPoints=new ArrayList<>();
+            Map<LocalDate,Integer> hcPerDay=new HashMap<>();
+            for (Store.Entry e : es) {
+                double val=toKg?Logic.lbToKg(e.a):e.a;
+                if ("health_connect".equals(e.source)) {
+                    hcPoints.add(new Logic.Point(e.time,val));
+                    hcPerDay.merge(Instant.ofEpochMilli(e.time).atZone(zone).toLocalDate(),1,Integer::sum);
+                } else {
+                    manualPoints.add(new Logic.Point(e.time,val));
+                }
+            }
+            boolean denseHc=!k.equals("bp") && !hcPoints.isEmpty() && (hcPoints.size()>=10 || hcPerDay.values().stream().anyMatch(n->n>2));
+            if (denseHc) {
+                List<Logic.DailyRange> drs=Logic.dailyRanges(hcPoints,zone);
+                long[] xs=new long[drs.size()]; double[] avgs=new double[drs.size()], mins=new double[drs.size()], maxs=new double[drs.size()];
+                for (int i=0; i<drs.size(); i++) {
+                    Logic.DailyRange dr=drs.get(i);
+                    xs[i]=Logic.start(dr.day,zone)+12*3600000L;
+                    avgs[i]=dr.avg; mins[i]=dr.min; maxs[i]=dr.max;
+                }
+                ss.add(new ChartView.Series("Watch / HC avg",TEAL,xs,avgs));
+                Logic.Summary hcSum=Logic.summarize(hcPoints);
+                summary="Watch / Health Connect: "+Logic.readings(hcSum.count)+" over "+drs.size()+(drs.size()==1?" day":" days")
+                        +" \u00b7 avg "+Logic.number(hcSum.avg)+" \u00b7 range "+Logic.range(hcSum.min,hcSum.max)+" "+unit;
+                ChartView.Series ov=null;
+                if (!manualPoints.isEmpty()) {
+                    long[] ox=new long[manualPoints.size()]; double[] oy=new double[ox.length];
+                    for (int i=0; i<ox.length; i++) { ox[i]=manualPoints.get(i).time; oy[i]=manualPoints.get(i).value; }
+                    ov=new ChartView.Series("Manual",ACCENT,ox,oy);
+                    Logic.Summary mSum=Logic.summarize(manualPoints);
+                    summary+=" \u00b7 Manual: "+Logic.readings(mSum.count)+" \u00b7 avg "+Logic.number(mSum.avg);
+                }
+                ChartView c=new ChartView(ctx);
+                c.set(ss,false,limit,unit,from,to);
+                c.setRangeBand(new ChartView.RangeBand(TEAL,xs,mins,maxs));
+                if (ov!=null) c.setOverlay(ov);
+                return new Result(c,summary);
+            }
             long[] xs=new long[es.size()]; double[] ys=new double[xs.length], y2=new double[xs.length];
             for (int i=0; i<xs.length; i++) { xs[i]=es.get(i).time; ys[i]=toKg?Logic.lbToKg(es.get(i).a):es.get(i).a; if (es.get(i).b!=null) y2[i]=es.get(i).b; }
             if (k.equals("bp")) { ss.add(new ChartView.Series("Systolic",ACCENT,xs,ys)); ss.add(new ChartView.Series("Diastolic",TEAL,xs,y2)); }
@@ -62,5 +100,20 @@ final class Charts {
         ChartView c=new ChartView(ctx);
         c.set(ss,totals,limit,unit,from,to);
         return new Result(c,summary);
+    }
+
+    /** Compact intraday graph for Today's collapsed Health Connect / watch readings (ascending time order). */
+    static ChartView intraday(Context ctx, List<Store.Entry> hcEntries, ZoneId zone, String unit, long dayStart, long dayEnd) {
+        long[] xs=new long[hcEntries.size()];
+        double[] ys=new double[xs.length];
+        boolean toKg="kg".equals(unit);
+        for (int i=0; i<xs.length; i++) {
+            xs[i]=hcEntries.get(i).time;
+            ys[i]=toKg?Logic.lbToKg(hcEntries.get(i).a):hcEntries.get(i).a;
+        }
+        ChartView c=new ChartView(ctx);
+        c.set(Collections.singletonList(new ChartView.Series("Watch / HC",TEAL,xs,ys)),false,0,unit,dayStart,dayEnd);
+        c.setDayMode(true);
+        return c;
     }
 }
