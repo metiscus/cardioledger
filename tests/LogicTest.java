@@ -52,11 +52,11 @@ public class LogicTest {
         long now=g.time+1000;
         check(Logic.plausible(g,now)&&!Logic.plausible(g,g.time-120000)&&!Logic.plausible(new Logic.Glucose(1,0,100,1,1),now));
         check(g.type==1 && g.location==1 && !g.control());
-        // real Guide records from a log: control solution (type 10 / location 4) vs normal reading
-        Logic.Glucose ctl=Logic.glucose(b(0x0b,5,0,0xEA,7,11,24,16,0,2,0x10,0xFF,0x3F,0xB1,0x4A,0,0),z);
-        check(ctl.mgdl==319.0 && ctl.control());
-        Logic.Glucose real=Logic.glucose(b(0x1b,6,0,0xEA,7,11,24,16,3,29,0x10,0xFF,0xD5,0xB0,0xF8,0,0),z);
-        check(real.mgdl==213.0 && !real.control());
+        // synthetic records with time offset and status flags: control solution (type 10 / location 4) vs normal reading
+        Logic.Glucose ctl=Logic.glucose(b(0x0b,10,0,0xEA,7,1,15,10,0,0,0x10,0xFF,0xB4,0xB0,0x4A,0,0),z);
+        check(ctl.mgdl==180.0 && ctl.control());
+        Logic.Glucose normal=Logic.glucose(b(0x1b,11,0,0xEA,7,1,15,10,5,0,0x10,0xFF,0x78,0xB0,0x11,0,0),z);
+        check(normal.mgdl==120.0 && !normal.control());
         // context: fasting, self-tested, no health issues
         Logic.Context c=Logic.glucoseContext(b(0x06,7,0,3,0x51));
         check(c.seq==7 && c.text.equals("Fasting \u00b7 self-tested \u00b7 no health issues"));
