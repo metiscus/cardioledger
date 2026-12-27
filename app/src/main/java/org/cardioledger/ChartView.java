@@ -34,7 +34,7 @@ final class ChartView extends View {
     private List<Series> series=Collections.emptyList();
     private RangeBand band; private Series overlay; private boolean dayMode;
     private boolean bars; private double limit; private String unit=""; private long from, to;
-    private double yMin, yMax, step=1; private int sel=-1; private float downX, downY;
+    private double yMin, yMax, step=1; private int sel=-1; private boolean selOverlay; private float downX, downY;
 
     ChartView(Context c) {
         super(c);
@@ -46,13 +46,13 @@ final class ChartView extends View {
 
     void set(List<Series> series, boolean bars, double limit, String unit, long from, long to) {
         this.series=series; this.bars=bars; this.limit=limit; this.unit=unit; this.from=from; this.to=to;
-        this.band=null; this.overlay=null; this.dayMode=false; sel=-1;
+        this.band=null; this.overlay=null; this.dayMode=false; sel=-1; selOverlay=false;
         scale(); invalidate();
     }
 
     void setDayMode(boolean dayMode) { this.dayMode=dayMode; invalidate(); }
     void setRangeBand(RangeBand band) { this.band=band; scale(); invalidate(); }
-    void setOverlay(Series overlay) { this.overlay=overlay; scale(); invalidate(); }
+    void setOverlay(Series overlay) { this.overlay=overlay; sel=-1; selOverlay=false; scale(); invalidate(); }
 
     private boolean primaryEmpty() { return series.isEmpty() || series.get(0).x.length==0; }
     private boolean empty() { return primaryEmpty() && (overlay==null || overlay.x.length==0); }
@@ -145,7 +145,7 @@ final class ChartView extends View {
         float days=Math.max(1,(to-from)/86400000f), slot=(right()-left())/days, w=Math.min(24*d,Math.max(3*d,slot*0.7f));
         paint.setStyle(Paint.Style.FILL);
         for (int i=0; i<s.x.length; i++) {
-            float x=px(s.x[i]); paint.setColor(i==sel?INK:s.color);
+            float x=px(s.x[i]); paint.setColor(i==sel&&!selOverlay?INK:s.color);
             c.drawRoundRect(new RectF(x-w/2,py(s.y[i]),x+w/2,py(0)),2*d,2*d,paint);
         }
     }
@@ -185,6 +185,20 @@ final class ChartView extends View {
     }
 
     private void drawSelection(Canvas c) {
+        if (selOverlay) {
+            if (overlay==null || sel<0 || sel>=overlay.x.length) return;
+            float x=px(overlay.x[sel]), y=py(overlay.y[sel]);
+            paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(d); paint.setColor(MUTED);
+            c.drawLine(x,top(),x,bottom(),paint);
+            paint.setStyle(Paint.Style.FILL); paint.setColor(Color.WHITE); c.drawCircle(x,y,6*d,paint);
+            paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(2.5f*d); paint.setColor(overlay.color); c.drawCircle(x,y,6*d,paint);
+            List<String> lines=new ArrayList<>();
+            DateTimeFormatter fmt=dayMode?TIME:DAY_TIME;
+            lines.add(fmt.format(Instant.ofEpochMilli(overlay.x[sel]).atZone(zone)));
+            lines.add(overlay.name+" "+Logic.number(overlay.y[sel])+(unit.isEmpty()?"":" "+unit));
+            drawTooltip(c,x,lines);
+            return;
+        }
         if (primaryEmpty() || sel<0 || sel>=series.get(0).x.length) return;
         float x=px(series.get(0).x[sel]);
         paint.setStyle(Paint.Style.STROKE); paint.setStrokeWidth(d); paint.setColor(MUTED);
@@ -201,6 +215,10 @@ final class ChartView extends View {
         if (band!=null && sel<band.x.length) {
             lines.add("Range "+Logic.range(band.min[sel],band.max[sel])+(unit.isEmpty()?"":" "+unit));
         }
+        drawTooltip(c,x,lines);
+    }
+
+    private void drawTooltip(Canvas c, float x, List<String> lines) {
         float w=0; for (String s : lines) w=Math.max(w,label.measureText(s)); w+=16*d;
         float h=(lines.size()*16+8)*d, bx=Math.max(left(),Math.min(x-w/2,right()-w)), by=top()+2*d;
         paint.setStyle(Paint.Style.FILL); paint.setColor(Color.WHITE); c.drawRoundRect(new RectF(bx,by,bx+w,by+h),8*d,8*d,paint);
@@ -209,19 +227,47 @@ final class ChartView extends View {
         for (int i=0; i<lines.size(); i++) c.drawText(lines.get(i),bx+8*d,by+(16*i+16)*d,label);
     }
 
-    private void pick(float x) {
-        if (primaryEmpty()) return;
-        long[] xs=series.get(0).x; int best=0; float bd=Float.MAX_VALUE;
-        for (int i=0; i<xs.length; i++) { float dist=Math.abs(px(xs[i])-x); if (dist<bd) { bd=dist; best=i; } }
-        sel=best; invalidate();
+    private void pick(float x, float y) {
+        boolean hasP=!primaryEmpty();
+        boolean hasO=overlay!=null && overlay.x.length>0;
+        if (!hasP && !hasO) return;
+        int pBest=-1; float pDistX=Float.MAX_VALUE, pDist2=Float.MAX_VALUE;
+        if (hasP) {
+            Series ps=series.get(0);
+            for (int i=0; i<ps.x.length; i++) {
+                float dx=Math.abs(px(ps.x[i])-x);
+                if (dx<pDistX) {
+                    pDistX=dx; pBest=i;
+                    float dy=py(ps.y[i])-y;
+                    pDist2=dx*dx+dy*dy;
+                }
+            }
+        }
+        int oBest=-1; float oDistX=Float.MAX_VALUE, oDist2=Float.MAX_VALUE;
+        if (hasO) {
+            for (int i=0; i<overlay.x.length; i++) {
+                float dx=Math.abs(px(overlay.x[i])-x);
+                float dy=py(overlay.y[i])-y;
+                float d2=dx*dx+dy*dy;
+                if (dx<oDistX || (dx==oDistX && d2<oDist2)) {
+                    oDistX=dx; oDist2=d2; oBest=i;
+                }
+            }
+        }
+        if (hasO && (!hasP || oDistX<pDistX-12*d || (Math.abs(oDistX-pDistX)<=12*d && oDist2<pDist2))) {
+            sel=oBest; selOverlay=true;
+        } else {
+            sel=pBest; selOverlay=false;
+        }
+        invalidate();
     }
 
     @Override public boolean onTouchEvent(MotionEvent e) {
         switch (e.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN: downX=e.getX(); downY=e.getY(); pick(e.getX()); return true;
+            case MotionEvent.ACTION_DOWN: downX=e.getX(); downY=e.getY(); pick(e.getX(),e.getY()); return true;
             case MotionEvent.ACTION_MOVE:
                 if (Math.abs(e.getX()-downX)>Math.abs(e.getY()-downY)) getParent().requestDisallowInterceptTouchEvent(true);
-                pick(e.getX()); return true;
+                pick(e.getX(),e.getY()); return true;
             case MotionEvent.ACTION_UP: case MotionEvent.ACTION_CANCEL:
                 getParent().requestDisallowInterceptTouchEvent(false); return true;
             default: return super.onTouchEvent(e);
